@@ -2,7 +2,7 @@
 function sc = CubeSat_6U()
 % ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 %{
-    Dassault Systemes 6U CubeSat Digital Twin
+    6U CubeSat Digital Twin
 
     Version: 1.0 (Extended Rigid Body Model)
     
@@ -22,7 +22,7 @@ function sc = CubeSat_6U()
 
 %% General Information
 
-sc.name = 'Dassault 6U CubeSat';
+sc.name = '6U CubeSat';
 
 %% Mass Properties
 

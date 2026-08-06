@@ -1,4 +1,4 @@
-# Dassault Digital Twin: Version 3.0 (Interactive Drag Sails)
+# Digital Twin: Version 3.0 (Interactive Drag Sails)
 
 ## Overview
 Version 3.0 builds upon the kinematic framework of V2.0 to introduce **Deployable Drag Sails** and **Physical Aerodynamic Restoring Torque**. It upgrades the visualizer into a truly interactive simulation, allowing the user to trigger complex physical state changes mid-flight.
