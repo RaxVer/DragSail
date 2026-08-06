@@ -1,7 +1,7 @@
-# Dassault Digital Twin: Version 2.0 (Kinematic Tumble Engine)
+# Digital Twin: Version 2.0 (Kinematic Tumble Engine)
 
 ## Overview
-Version 2.0 establishes the foundational **Kinematic Attitude Framework** for the Dassault Systemes 6U CubeSat Digital Twin. It transitions the orbital engine from a simplified point-mass sphere (cannonball) into a mathematically rigorous 3-Dimensional rectangular prism.
+Version 2.0 establishes the foundational **Kinematic Attitude Framework** for the 6U CubeSat Digital Twin. It transitions the orbital engine from a simplified point-mass sphere (cannonball) into a mathematically rigorous 3-Dimensional rectangular prism.
 
 This baseline focuses on **Kinematic Attitude Projections**—calculating the real-time effective cross-sectional area of the satellite based on its orientation relative to the atmospheric wind vector.
 
