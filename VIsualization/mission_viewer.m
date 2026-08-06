@@ -106,9 +106,56 @@ Viewer.PlayButton = uicontrol('Parent', Viewer.Scene.Figure, ...
     'ForegroundColor', 'w', ...
     'Callback', @(~,~) start_playback());
 
+Viewer.DeployButton = uicontrol('Parent', Viewer.Scene.Figure, ...
+    'Style', 'pushbutton', ...
+    'String', 'DEPLOY SAILS', ...
+    'Units', 'normalized', ...
+    'Position', [0.4 0.08 0.2 0.05], ...
+    'FontSize', 12, ...
+    'FontWeight', 'bold', ...
+    'BackgroundColor', [0.8 0.2 0.2], ...
+    'ForegroundColor', 'w', ...
+    'Callback', @(~,~) deploy_sails());
+
     function start_playback()
         is_playing = true;
         set(Viewer.PlayButton, 'Visible', 'off');
+    end
+
+    function deploy_sails()
+        if ~isfield(sc, 'sail') || sc.sail.is_deployed
+            return;
+        end
+        sc.sail.is_deployed = true;
+        set(Viewer.DeployButton, 'String', 'SAILS DEPLOYED', 'BackgroundColor', [0.5 0.5 0.5], 'Enable', 'off');
+        
+        disp('Sails Deployed! Re-integrating orbital dynamics (High Drag Mode)...');
+        
+        % We need to re-integrate from t_sim to t_end
+        idx_current = find(t <= t_sim, 1, 'last');
+        if isempty(idx_current), idx_current = 1; end
+        state_current = state(idx_current, :);
+        
+        % Re-run propagate_orbit from this exact moment
+        [new_t, new_state] = propagate_orbit( ...
+            state_current(1:3), state_current(4:6), [t(idx_current) t_end], sc, effects);
+            
+        % Spline the new trajectory to match the playback dense steps
+        new_t_dense = (new_t(1):10:new_t(end))';
+        if new_t_dense(end) ~= new_t(end), new_t_dense = [new_t_dense; new_t(end)]; end
+        
+        new_state_dense = interp1(new_t, new_state, new_t_dense, 'spline');
+        new_stateECEF = eci_to_ecef(new_t_dense, new_state_dense, jd0);
+        
+        % Stitch arrays
+        t = [t(1:idx_current-1); new_t_dense];
+        state = [state(1:idx_current-1, :); new_state_dense];
+        stateECEF = [stateECEF(1:idx_current-1, :); new_stateECEF];
+        
+        mu_earth = 398600.4418;
+        coe = orbital_elements_history(state, mu_earth);
+        
+        disp('Integration complete. Resuming playback.');
     end
 
 t_start = t(1);

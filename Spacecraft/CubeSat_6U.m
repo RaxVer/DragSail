@@ -82,5 +82,17 @@ sc.attitude.roll = 0;
 sc.attitude.pitch = 0;
 sc.attitude.yaw = 0;
 
+%% Drag Sail Profile (Version 3.0)
+
+% Sail dimensions scaled for a 6U CubeSat
+sc.sail.area = 4.0; % square meters
+
+% Sail physical position on the satellite body
+% Options: 'back', 'middle', 'front'
+sc.sail.position = 'back'; 
+
+% Deployment status
+sc.sail.is_deployed = false;
+
 end
 % ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
