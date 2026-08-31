@@ -96,7 +96,7 @@ sc.sail.is_deployed = false;
 
 % Drag Sail Material Profile
 % Options: Aluminized_Kapton(), Aluminized_Mylar(), CP1_Polyimide(), Teflon_FEP()
-sc.sail.material = Aluminized_Kapton();
+% sc.sail.material = Aluminized_Kapton(); % REMOVED for V5 baseline (fixed rigid body)
 
 
 end

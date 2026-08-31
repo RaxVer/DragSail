@@ -14,12 +14,16 @@ function run_mission( ...
     tf,...
     sc,...
     effects,...
-    Display)
+    Display,...
+    jd0)
 
 %% Constants
 Re = 6378.1363;            % Earth radius (km)
 mu = 398600.4415;          % Earth gravitational parameter
-jd0 = juliandate(datetime('now','TimeZone','UTC'));
+
+if nargin < 7 || isempty(jd0)
+    jd0 = juliandate(datetime('now','TimeZone','UTC'));
+end
 
 %% Run Simulation
 [t, state] = propagate_orbit( ...
@@ -27,10 +31,36 @@ jd0 = juliandate(datetime('now','TimeZone','UTC'));
     v0,...
     [0 tf],...
     sc,...
-    effects);
+    effects, ...
+    1e-8, ...
+    jd0);
 
 %% Compute Orbital Elements History
 coe = orbital_elements_history(state, mu);
+
+%% CSV Export
+if isfield(Display, 'ExportCSV') && Display.ExportCSV
+    disp('Exporting simulation data to CSV...');
+    
+    % Altitude array
+    altitude = zeros(length(t), 1);
+    for k = 1:length(t)
+        altitude(k) = norm(state(k, 1:3)) - Re;
+    end
+    
+    % Combine Data: Time(days), Altitude(km), a(km), e, i(deg), RAAN(deg), w(deg), TA(deg)
+    export_matrix = [(t / 86400), altitude, coe];
+    
+    % Write to CSV
+    csv_filename = sprintf('Simulation_Data_%s.csv', datestr(now, 'yyyymmdd_HHMMSS'));
+    
+    % Create a table to include headers
+    T = array2table(export_matrix, 'VariableNames', ...
+        {'Time_Days', 'Altitude_km', 'SemiMajorAxis_km', 'Eccentricity', ...
+         'Inclination_deg', 'RAAN_deg', 'ArgOfPerigee_deg', 'TrueAnomaly_deg'});
+    writetable(T, csv_filename);
+    disp(['Data successfully exported to: ', csv_filename]);
+end
 
 %% Display Mode
 

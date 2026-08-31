@@ -44,14 +44,36 @@ function rho = atmosphere(r_eci, jd)
         alt_m = 1000000;
     end
     
-    % Space Weather Parameters (Typical Moderate Solar Activity)
-    % For a true dynamic simulation, these could be interpolated from a historical database
-    f107A = 150; % 81-day average F10.7
-    f107 = 150;  % Daily F10.7
-    ap = 15;     % Geomagnetic Ap index
+    % Dynamic Space Weather Look-Up (Version 5 Upgrade)
+    persistent solar_database;
+    if isempty(solar_database)
+        try
+            data = load('solar_weather_database.mat');
+            solar_database = data.solar_database;
+        catch
+            error('solar_weather_database.mat not found. Please run fetch_solar_data.m first.');
+        end
+    end
+    
+    % Ensure jd is within bounds of database (Synthetic Future Forecaster)
+    effective_jd = jd;
+    if effective_jd > max(solar_database.jd)
+        % Wrap future dates around an 11-year solar cycle (approx 4018 days)
+        cycle_length_days = 11.0 * 365.25; 
+        while effective_jd > max(solar_database.jd)
+            effective_jd = effective_jd - cycle_length_days;
+        end
+    elseif effective_jd < min(solar_database.jd)
+        effective_jd = min(solar_database.jd); % Clamp past dates
+    end
+
+    % Interpolate space weather parameters for the exact day
+    f107A = interp1(solar_database.jd, solar_database.F107A, effective_jd, 'linear', 'extrap');
+    f107  = interp1(solar_database.jd, solar_database.F107, effective_jd, 'linear', 'extrap');
+    ap    = interp1(solar_database.jd, solar_database.Ap_avg, effective_jd, 'linear', 'extrap');
     
     % Magnetic index array (7 elements required for atmosnrlmsise00)
-    % [daily_Ap, 3hr_Ap, 3hr_Ap_minus_3hr, 3hr_Ap_minus_6hr, 3hr_Ap_minus_9hr, average_8_3hr_Ap, average_8_3hr_Ap_minus_2_days]
+    % Simplified to use daily average for long-term drag analysis
     aph = [ap, ap, ap, ap, ap, ap, ap];
     
     % Flags for NRLMSISE-00 (all ones means all effects are turned on)

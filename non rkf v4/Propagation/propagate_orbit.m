@@ -5,7 +5,8 @@ function [t, state] = propagate_orbit( ...
     tspan, ...
     sc, ...
     effects, ...
-    tolerance)
+    tolerance, ...
+    jd0)
 % ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 %{
     Numerically propagates an orbit including user-selected perturbations.
@@ -31,6 +32,9 @@ function [t, state] = propagate_orbit( ...
 
     tolerance   (Optional)
                 RKF45 integration tolerance
+
+    jd0         (Optional)
+                Initial Julian Date for solar cycle/space weather synchronization.
 
     Outputs
     -------
@@ -74,7 +78,6 @@ if nargin < 6
     tolerance = 1e-8;
 end
 
-
 %% Earth Constants
 
 mu = 398600.4415;          % km^3/s^2
@@ -85,7 +88,9 @@ J2 = 1.082626683e-3;
 
 %% Initial Julian Date
 
-jd0 = juliandate(datetime('now','TimeZone','UTC'));
+if nargin < 7 || isempty(jd0)
+    jd0 = juliandate(datetime('now','TimeZone','UTC'));
+end
 
 %% Parse Enabled Perturbations
 
@@ -158,6 +163,7 @@ state0 = [r0(:); v0(:)];
         if useDrag
             a_total = a_total + rates_drag( ...
                 state, ...
+                jd, ...
                 sc);
         end
 
