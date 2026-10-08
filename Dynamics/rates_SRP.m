@@ -66,11 +66,33 @@ end
 %% Astronomical Unit
 AU = 149597870.700;           % km
 
+%% Thermal-Optical Degradation Model
+% As Kapton/Mylar degrade in LEO via UV and ATOX, they darken.
+% Absorptivity (\alpha) increases, meaning Reflectivity decreases.
+% This reduces the effective SRP momentum transfer coefficient (C_R).
+Cr_dynamic = sc.Cr;
+if isfield(sc, 'sail') && sc.sail.is_deployed && length(state) >= 14
+    degradation_ratio = state(14) / sc.sail.area;
+    
+    % Optical darkening coefficient based on material
+    darkening_factor = 0.15; % Base 15% reduction in reflectivity over lifetime
+    if isfield(sc.sail, 'material')
+        if strcmpi(sc.sail.material, 'kapton')
+            darkening_factor = 0.20; % Kapton darkens more aggressively under UV
+        elseif strcmpi(sc.sail.material, 'mylar')
+            darkening_factor = 0.10; % Mylar maintains optical properties slightly better
+        end
+    end
+    
+    % Reflectivity decreases as the sail erodes (proxy for UV exposure time)
+    Cr_dynamic = sc.Cr * (1 - darkening_factor * (1 - degradation_ratio));
+end
+
 %% Solar radiation pressure at spacecraft
 P = P0 * (AU/d)^2;
 
 %% SRP acceleration (m/s^2)
-a_SRP_m = nu * P * sc.Cr * A_eff / sc.mass * u;
+a_SRP_m = nu * P * Cr_dynamic * A_eff / sc.mass * u;
 
 %% Convert to km/s^2
 a_SRP = a_SRP_m / 1000;

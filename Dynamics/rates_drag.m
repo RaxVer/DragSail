@@ -105,10 +105,35 @@ else
     if isfield(sc, 'sail') && sc.sail.is_deployed
         % Sail normal is aligned with X in Body frame
         if length(state) >= 14
-            sail_area = state(14); % True area from degradation
+            nominal_sail_area = state(14); % True area from degradation
         else
-            sail_area = sc.sail.area;
+            nominal_sail_area = sc.sail.area;
         end
+        
+        % --- Material Warping & Billowing Model ---
+        % Young's modulus (E) in Pascals
+        E = 2.5e9; % Kapton baseline
+        if isfield(sc.sail, 'material')
+            if strcmpi(sc.sail.material, 'kapton')
+                E = 2.5e9; % 2.5 GPa
+            elseif strcmpi(sc.sail.material, 'mylar')
+                E = 3.5e9; % 3.5 GPa (stiffer, but CTE issues exist)
+            elseif strcmpi(sc.sail.material, 'cp1')
+                E = 1.0e9; % 1.0 GPa (low stiffness, prone to massive warpage)
+            end
+        end
+        
+        % Calculate Dynamic Pressure (P_dyn) in N/m^2
+        P_dyn = 0.5 * rho * v_mag_m^2; 
+        
+        % Empirical billowing factor (K_warp)
+        % Sail bowls backward under pressure, reducing frontal projected area.
+        % Reduces area inversely proportional to material stiffness (E).
+        K_warp = 2e6; % Calibrated structural factor for 4m^2 unsupported membrane
+        warp_reduction_factor = max(0.75, 1 - K_warp * (P_dyn / E)); 
+        
+        % Effective sail area after warping
+        sail_area = nominal_sail_area * warp_reduction_factor;
         
         % Assume both sides of sail interact
         Cd_sail = sentman_Cd(cos_alpha_x);
