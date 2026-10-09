@@ -123,8 +123,18 @@ else
             end
         end
         
+        % Apply Monte Carlo stiffness uncertainty if present
+        if isfield(sc, 'warp_multiplier')
+            E = E * sc.warp_multiplier;
+        end
+        
         % Calculate Dynamic Pressure (P_dyn) in N/m^2
-        P_dyn = 0.5 * rho * v_mag_m^2; 
+        % Apply Monte Carlo weather uncertainty to atmospheric density
+        local_rho = rho;
+        if isfield(sc, 'weather_multiplier')
+            local_rho = rho * sc.weather_multiplier;
+        end
+        P_dyn = 0.5 * local_rho * v_mag_m^2; 
         
         % Empirical billowing factor (K_warp)
         % Sail bowls backward under pressure, reducing frontal projected area.
@@ -142,7 +152,12 @@ else
 end
 
 %% Drag acceleration (m/s^2)
-a_drag_m = -0.5 * rho * A_Cd_body / sc.mass * v_mag_m * v_rel_m;
+% Apply weather multiplier to final drag acceleration as well
+final_rho = rho;
+if isfield(sc, 'weather_multiplier')
+    final_rho = rho * sc.weather_multiplier;
+end
+a_drag_m = -0.5 * final_rho * A_Cd_body / sc.mass * v_mag_m * v_rel_m;
 a_drag = a_drag_m / 1000; % Convert back to km/s^2
 
 %% Aerodynamic Torque Calculation
