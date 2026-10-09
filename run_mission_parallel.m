@@ -1,4 +1,4 @@
-function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_parallel(base_alt, base_mass, base_area, base_material, base_launch_date, alt_variation, warp_multiplier, weather_multiplier)
+function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_parallel(base_alt, base_satellite, base_mass, base_area, base_material, base_launch_date, alt_variation, warp_multiplier, weather_multiplier)
 % =========================================================================
 % PARALLEL MISSION RUNNER FOR MONTE CARLO
 % =========================================================================
@@ -24,7 +24,18 @@ global SolarForecast;
 SolarForecast = 'Low'; % We will modulate this indirectly via weather_multiplier
 
 %% 4. SPACECRAFT CONFIGURATION
-sc = CubeSat_6U();
+switch lower(base_satellite)
+    case '1u'
+        sc = CubeSat_1U();
+    case '3u'
+        sc = CubeSat_3U();
+    case '6u'
+        sc = CubeSat_6U();
+    case '12u'
+        sc = CubeSat_12U();
+    otherwise
+        sc = CubeSat_3U(); % Default to CanX-7 baseline
+end
 sc.mass = base_mass; 
 sc.attitude_mode = 'tumbling'; 
 sc.sail.is_deployed = true;    

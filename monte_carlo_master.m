@@ -11,6 +11,7 @@ clc; clear; close all;
 %% 1. BASELINE CONFIGURATION
 % Change these parameters to test different satellites or orbits
 base_altitude = 689; % Baseline initial altitude (km)
+base_satellite = '3U'; % Options: '1U', '3U', '6U', '12U'
 base_mass = 3.5;     % Satellite mass (kg)
 base_area = 4.0;     % Drag sail area (m^2)
 base_material = 'Kapton'; % Options: 'Kapton', 'Mylar', 'CP1', 'Teflon'
@@ -46,7 +47,7 @@ parfor i = 1:N_runs
     
     % --- RUN THE CORE ENGINE ---
     try
-        [deorbit_times(i), t_down, alt_down, area_down] = run_mission_parallel(base_altitude, base_mass, base_area, base_material, base_launch_date, alt_variation, warp_multiplier, weather_multiplier);
+        [deorbit_times(i), t_down, alt_down, area_down] = run_mission_parallel(base_altitude, base_satellite, base_mass, base_area, base_material, base_launch_date, alt_variation, warp_multiplier, weather_multiplier);
         
         all_t{i} = t_down;
         all_alt{i} = alt_down;
