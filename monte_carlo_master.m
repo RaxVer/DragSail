@@ -18,35 +18,31 @@ if isempty(poolobj)
 end
 
 %% 2. Monte Carlo Setup
-N_runs = 40; % Number of simultaneous simulations (matches your core count for 1-to-1 processing)
+N_runs = 40; % Number of simultaneous simulations
 deorbit_times = zeros(N_runs, 1);
+
+% Cell arrays to store history for spaghetti plots
+all_t = cell(N_runs, 1);
+all_alt = cell(N_runs, 1);
+all_area = cell(N_runs, 1);
 
 disp(['Initiating ', num2str(N_runs), ' Monte Carlo RKF45 Simulations...']);
 
 %% 3. The Parallel For-Loop (PARFOR)
-% This distributes the 40 runs across the 40 threads of the Xeon processor.
 parfor i = 1:N_runs
     
     % --- INJECT STATISTICAL UNCERTAINTIES (1-Sigma Perturbations) ---
-    % We use randn() which generates normal (Gaussian) distribution numbers
-    
-    % 1. Launch Altitude Uncertainty (+/- 5 km)
-    % A rocket rarely drops a CubeSat off at the EXACT perfect meter.
     alt_variation = 5 * randn(); 
-    
-    % 2. Material Warping Uncertainty (+/- 10%)
-    % Manufacturing defects mean the Young's Modulus isn't perfectly uniform.
     warp_multiplier = 1.0 + (0.10 * randn());
-    
-    % 3. Atmospheric Space Weather Uncertainty (+/- 5%)
-    % F10.7 and Ap indices are predictions, not hard facts.
     weather_multiplier = 1.0 + (0.05 * randn());
     
     % --- RUN THE CORE ENGINE ---
-    % We pass these variations into a modified mission runner
     try
-        % (This function will be built to accept these parameters and return the time)
-        % deorbit_times(i) = run_mission_parallel(alt_variation, warp_multiplier, weather_multiplier);
+        [deorbit_times(i), t_down, alt_down, area_down] = run_mission_parallel(alt_variation, warp_multiplier, weather_multiplier);
+        
+        all_t{i} = t_down;
+        all_alt{i} = alt_down;
+        all_area{i} = area_down;
         
         disp(['[Core ', num2str(i), '] Simulation completed successfully.']);
     catch ME
@@ -65,6 +61,32 @@ disp(['Successful Runs: ', num2str(length(valid_runs)), ' / ', num2str(N_runs)])
 disp(['Mean Deorbit Time: ', num2str(mean(valid_runs)), ' years']);
 disp(['95% Confidence Bounds: ', num2str(prctile(valid_runs, 2.5)), ' to ', num2str(prctile(valid_runs, 97.5)), ' years']);
 
+%% 5. GENERATE SPAGHETTI PLOTS
+disp('Generating Monte Carlo visualization graphs...');
+figure('Name', 'Monte Carlo Analysis: Altitude Decay', 'Position', [100, 100, 800, 600]);
+hold on; grid on;
+for i = 1:N_runs
+    if ~isempty(all_t{i})
+        plot(all_t{i}, all_alt{i}, 'b', 'LineWidth', 0.5, 'Color', [0 0 1 0.3]); % Semi-transparent blue
+    end
+end
+title('Monte Carlo (40 Runs): Altitude Decay Profile', 'FontSize', 14, 'FontWeight', 'bold');
+xlabel('Time (Years)', 'FontSize', 12);
+ylabel('Altitude (km)', 'FontSize', 12);
+set(gca, 'FontSize', 11);
+
+figure('Name', 'Monte Carlo Analysis: Sail Area Degradation', 'Position', [150, 150, 800, 600]);
+hold on; grid on;
+for i = 1:N_runs
+    if ~isempty(all_t{i})
+        plot(all_t{i}, all_area{i}, 'r', 'LineWidth', 0.5, 'Color', [1 0 0 0.3]); % Semi-transparent red
+    end
+end
+title('Monte Carlo (40 Runs): Effective Sail Area (Warping + Deflation)', 'FontSize', 14, 'FontWeight', 'bold');
+xlabel('Time (Years)', 'FontSize', 12);
+ylabel('Effective Area (m^2)', 'FontSize', 12);
+set(gca, 'FontSize', 11);
+
 % Save the massive dataset
-save('Monte_Carlo_Results.mat', 'deorbit_times');
+save('Monte_Carlo_Results.mat', 'deorbit_times', 'all_t', 'all_alt', 'all_area');
 disp('Data saved to Monte_Carlo_Results.mat');

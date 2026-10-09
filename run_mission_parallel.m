@@ -1,10 +1,10 @@
-function deorbit_time_years = run_mission_parallel(alt_variation, warp_multiplier, weather_multiplier)
+function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_parallel(alt_variation, warp_multiplier, weather_multiplier)
 % =========================================================================
 % PARALLEL MISSION RUNNER FOR MONTE CARLO
 % =========================================================================
 % This function is called by the parfor loop in monte_carlo_master.m.
 % It injects statistical noise into the starting parameters and returns
-% the final deorbit time without generating plots or CSVs.
+% the final deorbit time as well as downsampled histories for spaghetti plots.
 
 %% 1. ORBITAL PARAMETERS (r, v)
 Re = 6378.1363;
@@ -32,8 +32,6 @@ sc.sail.area = 4.0;
 sc.sail.material = Aluminized_Kapton(); 
 
 % Inject warp uncertainty into the material stiffness (E) conceptually
-% Since E is hardcoded in rates_drag, we will pass a global or struct variable if needed.
-% For simplicity in V7, we pass the multiplier into the sc struct
 sc.warp_multiplier = warp_multiplier;
 sc.weather_multiplier = weather_multiplier;
 
@@ -56,5 +54,29 @@ Display.ExportCSV = false; % Do not write CSVs during 40-core parallel execution
 
 % Calculate final deorbit time in years
 deorbit_time_years = t(end) / (365.25 * 86400);
+
+%% 8. DATA DOWNSAMPLING FOR PLOTTING
+% We cannot return 1 million data points per run (40 million total) or RAM will crash.
+% We interpolate to exactly 1000 points per simulation.
+num_pts = 1000;
+t_down = linspace(t(1), t(end), num_pts)';
+alt_full = zeros(length(t), 1);
+for k = 1:length(t)
+    alt_full(k) = norm(state(k, 1:3)) - Re;
+end
+
+% Check if area is in state(14)
+if size(state, 2) >= 14
+    area_full = state(:, 14);
+else
+    area_full = sc.sail.area * ones(length(t), 1);
+end
+
+% Interpolate
+alt_down = interp1(t, alt_full, t_down);
+area_down = interp1(t, area_full, t_down);
+
+% Convert time to years for easier plotting
+t_down = t_down / (365.25 * 86400);
 
 end
