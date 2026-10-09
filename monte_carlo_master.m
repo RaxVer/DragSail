@@ -8,7 +8,13 @@
 
 clc; clear; close all;
 
-%% 1. Initialize 40-Core Parallel Pool
+%% 1. BASELINE CONFIGURATION
+% Change these parameters to test different satellites or orbits
+base_altitude = 689; % Baseline initial altitude (km)
+base_mass = 3.5;     % Satellite mass (kg)
+base_area = 4.0;     % Drag sail area (m^2)
+
+%% 2. Initialize 40-Core Parallel Pool
 % Check if a parallel pool already exists. If not, start one using all available cores.
 poolobj = gcp('nocreate');
 if isempty(poolobj)
@@ -17,7 +23,7 @@ if isempty(poolobj)
     parpool('local'); 
 end
 
-%% 2. Monte Carlo Setup
+%% 3. Monte Carlo Setup
 N_runs = 40; % Number of simultaneous simulations
 deorbit_times = zeros(N_runs, 1);
 
@@ -28,7 +34,7 @@ all_area = cell(N_runs, 1);
 
 disp(['Initiating ', num2str(N_runs), ' Monte Carlo RKF45 Simulations...']);
 
-%% 3. The Parallel For-Loop (PARFOR)
+%% 4. The Parallel For-Loop (PARFOR)
 parfor i = 1:N_runs
     
     % --- INJECT STATISTICAL UNCERTAINTIES (1-Sigma Perturbations) ---
@@ -38,7 +44,7 @@ parfor i = 1:N_runs
     
     % --- RUN THE CORE ENGINE ---
     try
-        [deorbit_times(i), t_down, alt_down, area_down] = run_mission_parallel(alt_variation, warp_multiplier, weather_multiplier);
+        [deorbit_times(i), t_down, alt_down, area_down] = run_mission_parallel(base_altitude, base_mass, base_area, alt_variation, warp_multiplier, weather_multiplier);
         
         all_t{i} = t_down;
         all_alt{i} = alt_down;

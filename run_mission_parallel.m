@@ -1,4 +1,4 @@
-function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_parallel(alt_variation, warp_multiplier, weather_multiplier)
+function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_parallel(base_alt, base_mass, base_area, alt_variation, warp_multiplier, weather_multiplier)
 % =========================================================================
 % PARALLEL MISSION RUNNER FOR MONTE CARLO
 % =========================================================================
@@ -8,7 +8,7 @@ function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_paralle
 
 %% 1. ORBITAL PARAMETERS (r, v)
 Re = 6378.1363;
-h = 689 + alt_variation; % Inject altitude uncertainty (+/- 5 km)
+h = base_alt + alt_variation; % Inject altitude uncertainty (+/- 5 km)
 r0 = [Re+h; 0; 0];
 
 v_mag = sqrt(398600.4418/(Re+h));
@@ -25,10 +25,10 @@ SolarForecast = 'Low'; % We will modulate this indirectly via weather_multiplier
 
 %% 4. SPACECRAFT CONFIGURATION
 sc = CubeSat_6U();
-sc.mass = 3.5; 
+sc.mass = base_mass; 
 sc.attitude_mode = 'tumbling'; 
 sc.sail.is_deployed = true;    
-sc.sail.area = 4.0; 
+sc.sail.area = base_area; 
 sc.sail.material = Aluminized_Kapton(); 
 
 % Inject warp uncertainty into the material stiffness (E) conceptually
