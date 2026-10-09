@@ -7,13 +7,9 @@ function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_paralle
 % the final deorbit time as well as downsampled histories for spaghetti plots.
 
 %% 1. ORBITAL PARAMETERS (r, v)
-% Force background workers to resolve paths independently
+% Force background workers to resolve ALL paths independently
 root_dir = fileparts(mfilename('fullpath'));
-addpath(fullfile(root_dir, 'Spacecraft'));
-addpath(fullfile(root_dir, 'Propagation'));
-addpath(fullfile(root_dir, 'Dynamics'));
-addpath(fullfile(root_dir, 'Environment'));
-addpath(fullfile(root_dir, 'Solar_Cycle'));
+addpath(genpath(root_dir));
 
 Re = 6378.1363;
 h = base_alt + alt_variation; % Inject altitude uncertainty (+/- 5 km)
