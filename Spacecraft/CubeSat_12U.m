@@ -11,4 +11,10 @@ sc.areas.face_y = sc.body.length * sc.body.height;
 sc.areas.face_z = sc.body.length * sc.body.width;
 sc.areas.total = 2 * (sc.areas.face_x + sc.areas.face_y + sc.areas.face_z);
 sc.areas.average = sc.areas.total / 4;
+
+% Fallback Aerodynamics & Optics
+sc.Cd = 2.20;
+sc.Cr = 1.30;
+sc.A_drag = sc.areas.average;
+sc.A_SRP  = sc.areas.average;
 end
