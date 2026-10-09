@@ -70,7 +70,7 @@ disp(['95% Confidence Bounds: ', num2str(prctile(valid_runs, 2.5)), ' to ', num2
 
 %% 5. GENERATE SPAGHETTI PLOTS
 disp('Generating Monte Carlo visualization graphs...');
-figure('Name', 'Monte Carlo Analysis: Altitude Decay', 'Position', [100, 100, 800, 600]);
+fig1 = figure('Name', 'Monte Carlo Analysis: Altitude Decay', 'Position', [100, 100, 800, 600]);
 hold on; grid on;
 for i = 1:N_runs
     if ~isempty(all_t{i})
@@ -82,7 +82,7 @@ xlabel('Time (Years)', 'FontSize', 12);
 ylabel('Altitude (km)', 'FontSize', 12);
 set(gca, 'FontSize', 11);
 
-figure('Name', 'Monte Carlo Analysis: Sail Area Degradation', 'Position', [150, 150, 800, 600]);
+fig2 = figure('Name', 'Monte Carlo Analysis: Sail Area Degradation', 'Position', [150, 150, 800, 600]);
 hold on; grid on;
 for i = 1:N_runs
     if ~isempty(all_t{i})
@@ -94,6 +94,12 @@ xlabel('Time (Years)', 'FontSize', 12);
 ylabel('Effective Area (m^2)', 'FontSize', 12);
 set(gca, 'FontSize', 11);
 
-% Save the massive dataset
-save('Monte_Carlo_Results.mat', 'deorbit_times', 'all_t', 'all_alt', 'all_area');
-disp('Data saved to Monte_Carlo_Results.mat');
+% Save the massive dataset and high-res images
+disp('Saving High-Resolution Graphics...');
+% Create dynamic filenames based on configuration
+filename_prefix = sprintf('MC_%s_%dkm_%dkg', base_material, base_altitude, base_mass);
+exportgraphics(fig1, [filename_prefix, '_Altitude.png'], 'Resolution', 300);
+exportgraphics(fig2, [filename_prefix, '_Area.png'], 'Resolution', 300);
+
+save([filename_prefix, '_Results.mat'], 'deorbit_times', 'all_t', 'all_alt', 'all_area');
+disp(['All data and 300-DPI images saved with prefix: ', filename_prefix]);
