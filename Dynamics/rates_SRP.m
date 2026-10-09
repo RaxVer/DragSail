@@ -76,10 +76,11 @@ if isfield(sc, 'sail') && sc.sail.is_deployed && length(state) >= 14
     
     % Optical darkening coefficient based on material
     darkening_factor = 0.15; % Base 15% reduction in reflectivity over lifetime
-    if isfield(sc.sail, 'material')
-        if strcmpi(sc.sail.material, 'kapton')
+    if isfield(sc.sail, 'material') && isfield(sc.sail.material, 'name')
+        mat_name = lower(sc.sail.material.name);
+        if contains(mat_name, 'kapton')
             darkening_factor = 0.20; % Kapton darkens more aggressively under UV
-        elseif strcmpi(sc.sail.material, 'mylar')
+        elseif contains(mat_name, 'mylar')
             darkening_factor = 0.10; % Mylar maintains optical properties slightly better
         end
     end
