@@ -7,19 +7,26 @@
 addpath(genpath(pwd)); 
 clc;
 
-%% 1. ORBITAL PARAMETERS (r, v)
+%% 1. BASELINE CONFIGURATION (CanX-7 Default)
+% Change these parameters to test different satellites or orbits
+base_altitude = 689; % Initial deployment altitude (km)
+base_satellite = '3U'; % Options: '1U', '3U', '6U', '12U'
+base_mass = 3.5; % Satellite mass (kg)
+base_area = 4.0; % Drag sail area (m^2)
+base_material = 'Kapton'; % Options: 'Kapton', 'Mylar', 'CP1', 'Teflon'
+base_launch_date = [2017, 5, 4]; % [Year, Month, Day]
+
+%% 2. ORBITAL PARAMETERS (r, v)
 Re = 6378.1363;
-h = 689; % CanX-7 initial deployment altitude in km
-% Initial Position (km) - Equator ascending node
+h = base_altitude; 
 r0 = [Re+h; 0; 0];
 
-% Initial Velocity (km/s) - Tilted for 98.2 degree SSO inclination
 v_mag = sqrt(398600.4418/(Re+h));
 inc = 98.2 * (pi/180);
 v0 = [0; v_mag*cos(inc); v_mag*sin(inc)];
 
-%% 2. SIMULATION DURATION
-duration_days = inf;
+%% 3. SIMULATION DURATION
+duration_days = inf; % Run until it hits 100km
 
 if isinf(duration_days)
     tf = 25 * 365.25 * 86400; % Hard cap at 25 years
@@ -27,19 +34,41 @@ else
     tf = duration_days * 86400; % Convert to seconds
 end
 
-%% 3. SOLAR CYCLE FORECAST
-start_date = juliandate(datetime(2017, 5, 4, 'TimeZone', 'UTC')); % CanX-7 launch date
+%% 4. SOLAR CYCLE FORECAST
+start_date = juliandate(datetime(base_launch_date(1), base_launch_date(2), base_launch_date(3), 'TimeZone', 'UTC')); 
 global SolarForecast;
 SolarForecast = 'Low'; 
 
-
-%% 4. SPACECRAFT CONFIGURATION
-sc = CubeSat_6U();
-sc.mass = 3.5; % kg
+%% 5. SPACECRAFT CONFIGURATION
+switch lower(base_satellite)
+    case '1u'
+        sc = CubeSat_1U();
+    case '3u'
+        sc = CubeSat_3U();
+    case '6u'
+        sc = CubeSat_6U();
+    case '12u'
+        sc = CubeSat_12U();
+    otherwise
+        sc = CubeSat_3U(); 
+end
+sc.mass = base_mass; 
 sc.attitude_mode = 'tumbling'; % Options: 'tumbling', 'aerostable'
-sc.sail.is_deployed = true;    % true or false
-sc.sail.area = 4.0; % Total sail area was 4 square meters
-sc.sail.material = Aluminized_Kapton(); % Aluminized Kapton profile
+sc.sail.is_deployed = true;    
+sc.sail.area = base_area; 
+
+switch lower(base_material)
+    case 'kapton'
+        sc.sail.material = Aluminized_Kapton();
+    case 'mylar'
+        sc.sail.material = Aluminized_Mylar();
+    case 'cp1'
+        sc.sail.material = CP1_Polyimide();
+    case 'teflon'
+        sc.sail.material = Teflon_FEP();
+    otherwise
+        sc.sail.material = Aluminized_Kapton();
+end
 
 
 %% 5. PERTURBATIONS
