@@ -7,6 +7,7 @@
 % research-grade statistical confidence bounds.
 
 clc; clear; close all;
+addpath(genpath(pwd)); % Crucial: Adds all subdirectories to the path for the parallel workers
 
 %% 1. BASELINE CONFIGURATION
 % Change these parameters to test different satellites or orbits
