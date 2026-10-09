@@ -105,16 +105,7 @@ useSun  = any(strcmpi(effects,'Sun'));
 useMoon = any(strcmpi(effects,'Moon'));
 
 %% Extract Spacecraft Properties
-
 mass = sc.mass;
-
-Cd = sc.Cd;
-
-Cr = sc.Cr;
-
-A_drag = sc.A_drag;
-
-A_SRP = sc.A_SRP;
 
 %% Initial State Vector
 
