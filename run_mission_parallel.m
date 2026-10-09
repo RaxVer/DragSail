@@ -1,4 +1,4 @@
-function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_parallel(base_alt, base_mass, base_area, base_material, alt_variation, warp_multiplier, weather_multiplier)
+function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_parallel(base_alt, base_mass, base_area, base_material, base_launch_date, alt_variation, warp_multiplier, weather_multiplier)
 % =========================================================================
 % PARALLEL MISSION RUNNER FOR MONTE CARLO
 % =========================================================================
@@ -19,7 +19,7 @@ v0 = [0; v_mag*cos(inc); v_mag*sin(inc)];
 tf = 25 * 365.25 * 86400; % Hard cap at 25 years (seconds)
 
 %% 3. SOLAR CYCLE FORECAST
-start_date = juliandate(datetime(2017, 5, 4, 'TimeZone', 'UTC')); % CanX-7 launch
+start_date = juliandate(datetime(base_launch_date(1), base_launch_date(2), base_launch_date(3), 'TimeZone', 'UTC')); 
 global SolarForecast;
 SolarForecast = 'Low'; % We will modulate this indirectly via weather_multiplier
 
