@@ -1,4 +1,4 @@
-function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_parallel(base_alt, base_mass, base_area, alt_variation, warp_multiplier, weather_multiplier)
+function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_parallel(base_alt, base_mass, base_area, base_material, alt_variation, warp_multiplier, weather_multiplier)
 % =========================================================================
 % PARALLEL MISSION RUNNER FOR MONTE CARLO
 % =========================================================================
@@ -29,7 +29,19 @@ sc.mass = base_mass;
 sc.attitude_mode = 'tumbling'; 
 sc.sail.is_deployed = true;    
 sc.sail.area = base_area; 
-sc.sail.material = Aluminized_Kapton(); 
+
+switch lower(base_material)
+    case 'kapton'
+        sc.sail.material = Aluminized_Kapton();
+    case 'mylar'
+        sc.sail.material = Aluminized_Mylar();
+    case 'cp1'
+        sc.sail.material = CP1_Polyimide();
+    case 'teflon'
+        sc.sail.material = Teflon_FEP();
+    otherwise
+        sc.sail.material = Aluminized_Kapton(); % Default fallback
+end 
 
 % Inject warp uncertainty into the material stiffness (E) conceptually
 sc.warp_multiplier = warp_multiplier;

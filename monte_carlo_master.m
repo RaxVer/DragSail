@@ -13,6 +13,7 @@ clc; clear; close all;
 base_altitude = 689; % Baseline initial altitude (km)
 base_mass = 3.5;     % Satellite mass (kg)
 base_area = 4.0;     % Drag sail area (m^2)
+base_material = 'Kapton'; % Options: 'Kapton', 'Mylar', 'CP1', 'Teflon'
 
 %% 2. Initialize 40-Core Parallel Pool
 % Check if a parallel pool already exists. If not, start one using all available cores.
@@ -44,7 +45,7 @@ parfor i = 1:N_runs
     
     % --- RUN THE CORE ENGINE ---
     try
-        [deorbit_times(i), t_down, alt_down, area_down] = run_mission_parallel(base_altitude, base_mass, base_area, alt_variation, warp_multiplier, weather_multiplier);
+        [deorbit_times(i), t_down, alt_down, area_down] = run_mission_parallel(base_altitude, base_mass, base_area, base_material, alt_variation, warp_multiplier, weather_multiplier);
         
         all_t{i} = t_down;
         all_alt{i} = alt_down;

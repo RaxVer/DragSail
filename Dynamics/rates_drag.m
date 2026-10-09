@@ -113,13 +113,16 @@ else
         % --- Material Warping & Billowing Model ---
         % Young's modulus (E) in Pascals
         E = 2.5e9; % Kapton baseline
-        if isfield(sc.sail, 'material')
-            if strcmpi(sc.sail.material, 'kapton')
+        if isfield(sc.sail, 'material') && isfield(sc.sail.material, 'name')
+            mat_name = lower(sc.sail.material.name);
+            if contains(mat_name, 'kapton')
                 E = 2.5e9; % 2.5 GPa
-            elseif strcmpi(sc.sail.material, 'mylar')
+            elseif contains(mat_name, 'mylar')
                 E = 3.5e9; % 3.5 GPa (stiffer, but CTE issues exist)
-            elseif strcmpi(sc.sail.material, 'cp1')
+            elseif contains(mat_name, 'cp1')
                 E = 1.0e9; % 1.0 GPa (low stiffness, prone to massive warpage)
+            elseif contains(mat_name, 'teflon')
+                E = 0.5e9; % 0.5 GPa (very soft)
             end
         end
         
