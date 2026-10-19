@@ -33,7 +33,7 @@ disp('Initializing High-Fidelity RKF45 Integrator...');
     [0 tf],...
     sc,...
     effects, ...
-    1e-8, ...
+    1e-6, ...
     jd0);
 %% Compute Orbital Elements History
 coe = orbital_elements_history(state, mu);
@@ -71,17 +71,50 @@ end
 switch lower(Display.Mode)
 
     case "static"
+        disp('Generating and saving analytical mission plots...');
+        
+        % Dedicated Altitude Decay Plot
+        f_alt = figure('Visible', 'off', 'Position', [100 100 900 500]);
+        alt_profile = vecnorm(state(:,1:3), 2, 2) - Re;
+        t_days = t / 86400;
+        plot(t_days, alt_profile, 'b-', 'LineWidth', 2);
+        grid on;
+        xlabel('Time (Days)', 'FontSize', 12);
+        ylabel('Altitude (km)', 'FontSize', 12);
+        title('CanX-7 High-Fidelity RKF45 Simulation: Altitude Decay vs Time', 'FontSize', 14);
+        exportgraphics(f_alt, 'CanX7_Altitude_Decay.png', 'Resolution', 300);
+        close(f_alt);
 
+        % Dedicated Sail Area Decay Plot
+        if size(state, 2) >= 14
+            f_sail = figure('Visible', 'off', 'Position', [100 100 900 500]);
+            plot(t_days, state(:, 14), 'r-', 'LineWidth', 2);
+            grid on;
+            xlabel('Time (Days)', 'FontSize', 12);
+            ylabel('Sail Area (m^2)', 'FontSize', 12);
+            title('CanX-7 Drag Sail Area Degradation (ATOX Linear Perforation)', 'FontSize', 14);
+            exportgraphics(f_sail, 'CanX7_Sail_Area.png', 'Resolution', 300);
+            close(f_sail);
+        end
+
+        f_orbit = figure('Visible', 'off');
         plot_orbit( ...
             state,...
             r0,...
             Re,...
             sc.name);
+        exportgraphics(gcf, 'CanX7_3D_Trajectory.png', 'Resolution', 300);
+        close(gcf);
 
+        f_coe = figure('Visible', 'off');
         plot_orbital_elements( ...
             t,...
             coe,...
             state);
+        exportgraphics(gcf, 'CanX7_Orbital_Elements.png', 'Resolution', 300);
+        close(gcf);
+
+        disp('Plots successfully saved: CanX7_Altitude_Decay.png, CanX7_Sail_Area.png, CanX7_3D_Trajectory.png, CanX7_Orbital_Elements.png');
 
         mission_report( ...
             t,...

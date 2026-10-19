@@ -1,4 +1,3 @@
-% ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 function [t, state] = propagate_orbit( ...
     r0, ...
     v0, ...
@@ -6,7 +5,8 @@ function [t, state] = propagate_orbit( ...
     sc, ...
     effects, ...
     tolerance, ...
-    jd0)
+    jd0, ...
+    checkpoint_tag)
 % ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 %{
     Numerically propagates an orbit including user-selected perturbations.
@@ -74,8 +74,8 @@ if nargin < 5
     error('Not enough input arguments.');
 end
 
-if nargin < 6
-    tolerance = 1e-8;
+if nargin < 6 || isempty(tolerance)
+    tolerance = 1e-6;
 end
 
 %% Earth Constants
@@ -90,6 +90,10 @@ J2 = 1.082626683e-3;
 
 if nargin < 7 || isempty(jd0)
     jd0 = juliandate(datetime('now','TimeZone','UTC'));
+end
+
+if nargin < 8 || isempty(checkpoint_tag)
+    checkpoint_tag = 'CanX7';
 end
 
 %% Parse Enabled Perturbations
@@ -124,13 +128,92 @@ end
     crash_altitude = 100; % km
     crash_event = @(t, state) norm(state(1:3)) < (Re + crash_altitude);
 
-    %% Numerical Integration
-    [t,state] = rkf45( ...
-        @orbital_dynamics, ...
-        tspan, ...
-        state0, ...
-        tolerance, ...
-        crash_event);
+    %% Chunked Integration with Safe Checkpointing (50-Day Intervals)
+    chunk_dt = 50 * 86400; % 50 simulated days
+    t0_sim = tspan(1);
+    tf_sim = tspan(2);
+    
+    use_checkpoint = ~strcmpi(checkpoint_tag, 'none');
+    checkpoint_file = sprintf('checkpoint_%s.mat', checkpoint_tag);
+    
+    t_accum = [];
+    state_accum = [];
+    current_state = state0;
+    current_t = t0_sim;
+    
+    if use_checkpoint && isfile(checkpoint_file)
+        try
+            cp = load(checkpoint_file);
+            if isfield(cp, 't_accum') && isfield(cp, 'state_accum') && ~isempty(cp.t_accum)
+                t_accum = cp.t_accum;
+                state_accum = cp.state_accum;
+                current_t = t_accum(end);
+                current_state = state_accum(end, :)';
+                r_now = norm(current_state(1:3));
+                fprintf('\n==========================================================\n');
+                fprintf(' [RESUME ENGINE] Valid checkpoint detected (%s)!\n', checkpoint_file);
+                fprintf('   Elapsed Time : %.2f days (%.3f years)\n', current_t/86400, current_t/(86400*365.25));
+                fprintf('   Altitude     : %.2f km\n', r_now - Re);
+                fprintf('==========================================================\n\n');
+            end
+        catch ME
+            fprintf(' [CHECKPOINT WARNING] Error loading checkpoint: %s. Starting fresh.\n', ME.message);
+            t_accum = [];
+            state_accum = [];
+        end
+    end
+    
+    while current_t < tf_sim
+        next_t = min(current_t + chunk_dt, tf_sim);
+        
+        [t_chunk, state_chunk] = rkf45( ...
+            @orbital_dynamics, ...
+            [current_t next_t], ...
+            current_state, ...
+            tolerance, ...
+            crash_event);
+        
+        if isempty(t_accum)
+            t_accum = t_chunk;
+            state_accum = state_chunk;
+        else
+            t_accum = [t_accum; t_chunk(2:end)];
+            state_accum = [state_accum; state_chunk(2:end, :)];
+        end
+        
+        current_t = t_accum(end);
+        current_state = state_accum(end, :)';
+        r_now = norm(current_state(1:3));
+        alt_now = r_now - Re;
+        
+        if use_checkpoint
+            try
+                temp_file = sprintf('checkpoint_temp_%s.mat', checkpoint_tag);
+                save(temp_file, 't_accum', 'state_accum', '-v7');
+                movefile(temp_file, checkpoint_file);
+            catch
+            end
+        end
+        
+        fprintf('[CHECKPOINT] Day %.1f / %.1f (%.2f yrs) | Alt: %.2f km | dt_chunk: %.1f days\n', ...
+            current_t/86400, tf_sim/86400, current_t/(86400*365.25), alt_now, (next_t - t_chunk(1))/86400);
+        
+        if crash_event(current_t, current_state) || alt_now <= crash_altitude
+            fprintf('\n\n Simulation complete: Satellite re-entered atmosphere at %.2f days (%.3f years).\n\n', ...
+                current_t/86400, current_t/(86400*365.25));
+            break;
+        end
+    end
+    
+    t = t_accum;
+    state = state_accum;
+    
+    if use_checkpoint && isfile(checkpoint_file)
+        try
+            movefile(checkpoint_file, sprintf('checkpoint_%s_completed.mat', checkpoint_tag));
+        catch
+        end
+    end
 %% =======================================================================
 %% Local Dynamics Function
 %% =======================================================================

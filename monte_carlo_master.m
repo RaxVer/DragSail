@@ -18,43 +18,61 @@ base_area = 4.0;     % Drag sail area (m^2)
 base_material = 'Kapton'; % Options: 'Kapton', 'Mylar', 'CP1', 'Teflon'
 base_launch_date = [2017, 5, 4]; % [Year, Month, Day]
 
-%% 2. Initialize 40-Core Parallel Pool
-% Check if a parallel pool already exists. If not, start one using all available cores.
+%% 2. Initialize 20-Worker Parallel Pool
 poolobj = gcp('nocreate');
 if isempty(poolobj)
-    disp('Starting 40-Core Parallel Pool...');
-    % By default, 'local' uses the max logical cores available on the machine
-    parpool('local'); 
+    disp('Starting 20-Worker Parallel Pool...');
+    parpool('local', 20); 
 end
 
 %% 3. Monte Carlo Setup
-N_runs = 40; % Number of simultaneous simulations
+N_runs = 20; % Exactly 20 simultaneous simulations (fits perfectly in 39 GiB RAM)
 deorbit_times = zeros(N_runs, 1);
 
-% Cell arrays to store history for spaghetti plots
 all_t = cell(N_runs, 1);
 all_alt = cell(N_runs, 1);
 all_area = cell(N_runs, 1);
 
-disp(['Initiating ', num2str(N_runs), ' Monte Carlo RKF45 Simulations...']);
+% Check for any previously completed run checkpoints
+completed_mask = false(N_runs, 1);
+for i = 1:N_runs
+    done_file = sprintf('MC_Run_%d_done.mat', i);
+    if isfile(done_file)
+        try
+            cp = load(done_file);
+            deorbit_times(i) = cp.deorbit_time_years;
+            all_t{i} = cp.t_down;
+            all_alt{i} = cp.alt_down;
+            all_area{i} = cp.area_down;
+            completed_mask(i) = true;
+            fprintf('[CHECKPOINT LOADED] Run %d already finished (Deorbit: %.3f years)\n', i, deorbit_times(i));
+        catch
+            completed_mask(i) = false;
+        end
+    end
+end
+
+runs_to_run = find(~completed_mask)';
+disp(['Initiating Monte Carlo RKF45: ', num2str(length(runs_to_run)), ' runs to compute (', num2str(sum(completed_mask)), ' already completed).']);
 
 %% 4. The Parallel For-Loop (PARFOR)
-parfor i = 1:N_runs
+parfor idx = 1:length(runs_to_run)
+    i = runs_to_run(idx);
     
     % --- INJECT STATISTICAL UNCERTAINTIES (1-Sigma Perturbations) ---
     alt_variation = 5 * randn(); 
     warp_multiplier = 1.0 + (0.10 * randn());
     weather_multiplier = 1.0 + (0.05 * randn());
     
-    % --- RUN THE CORE ENGINE ---
+    % --- RUN THE CORE ENGINE WITH RUN ID CHECKPOINTING ---
     try
-        [deorbit_times(i), t_down, alt_down, area_down] = run_mission_parallel(base_altitude, base_satellite, base_mass, base_area, base_material, base_launch_date, alt_variation, warp_multiplier, weather_multiplier);
+        [deorbit_times(i), t_down, alt_down, area_down] = run_mission_parallel(base_altitude, base_satellite, base_mass, base_area, base_material, base_launch_date, alt_variation, warp_multiplier, weather_multiplier, i);
         
         all_t{i} = t_down;
         all_alt{i} = alt_down;
         all_area{i} = area_down;
         
-        disp(['[Core ', num2str(i), '] Simulation completed successfully.']);
+        disp(['[Core ', num2str(i), '] Simulation completed successfully and saved to disk.']);
     catch ME
         disp(['[Core ', num2str(i), '] Simulation FAILED: ', ME.message]);
         deorbit_times(i) = NaN;

@@ -1,4 +1,4 @@
-function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_parallel(base_alt, base_satellite, base_mass, base_area, base_material, base_launch_date, alt_variation, warp_multiplier, weather_multiplier)
+function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_parallel(base_alt, base_satellite, base_mass, base_area, base_material, base_launch_date, alt_variation, warp_multiplier, weather_multiplier, run_id)
 % =========================================================================
 % PARALLEL MISSION RUNNER FOR MONTE CARLO
 % =========================================================================
@@ -67,24 +67,30 @@ effects = {'J2', 'Drag', 'SRP', 'Sun', 'Moon'};
 
 %% 6. DISPLAY & VISUALIZATION SETTINGS (HEADLESS FOR PARALLEL)
 Display.Mode = 'none';
-Display.ExportCSV = false; % Do not write CSVs during 40-core parallel execution to avoid file locks
+Display.ExportCSV = false; % Do not write CSVs during parallel execution to avoid file locks
 
-%% 7. EXECUTE MISSION (Silent)
+%% 7. EXECUTE MISSION (Pragmatic 1e-6 Tolerance)
+if nargin < 10 || isempty(run_id)
+    ck_tag = 'none';
+else
+    ck_tag = sprintf('MC_%d', run_id);
+end
+
 [t, state] = propagate_orbit( ...
     r0,...
     v0,...
     [0 tf],...
     sc,...
     effects, ...
-    1e-8, ...
-    start_date);
+    1e-6, ...
+    start_date, ...
+    ck_tag);
 
 % Calculate final deorbit time in years
 deorbit_time_years = t(end) / (365.25 * 86400);
 
 %% 8. DATA DOWNSAMPLING FOR PLOTTING
-% We cannot return 1 million data points per run (40 million total) or RAM will crash.
-% We interpolate to exactly 1000 points per simulation.
+% Interpolate to exactly 1000 points per simulation
 num_pts = 1000;
 t_down = linspace(t(1), t(end), num_pts)';
 alt_full = zeros(length(t), 1);
@@ -105,5 +111,13 @@ area_down = interp1(t, area_full, t_down);
 
 % Convert time to years for easier plotting
 t_down = t_down / (365.25 * 86400);
+
+% Immediately save this completed run to disk so power cuts cannot wipe it
+if nargin >= 10 && ~isempty(run_id)
+    try
+        save(sprintf('MC_Run_%d_done.mat', run_id), 'deorbit_time_years', 't_down', 'alt_down', 'area_down', '-v7');
+    catch
+    end
+end
 
 end

@@ -83,8 +83,7 @@ effects = {'J2', 'Drag', 'SRP', 'Sun', 'Moon'};
 % 'realtime' - Live 3D Earth animation (Requires SpeedMultiplier)
 % 'static'   - Generates analytical plots (Altitude, Keplerian elements) at the end
 % 'both'     - Realtime animation followed by static plots
-% 'none'     - Headless execution (no graphs, fastest)
-Display.Mode = 'none';
+Display.Mode = 'static';
 Display.SpeedMultiplier = 800; % Time acceleration for 'realtime' rendering (e.g. 250x real-time)
 
 %% 7. DATA EXPORT
