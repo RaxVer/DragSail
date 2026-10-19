@@ -1,55 +1,43 @@
-# DragSail Digital Twin (Version 7)
-### High-Fidelity 14-DOF Orbital Mechanics & Degradation Engine
+# DragSail Digital Twin (Optimized RKF45 + Monte Carlo Research Engine)
+### High-Fidelity 14-DOF Orbital Mechanics & Material Degradation Engine
 
-This repository contains the **Version 7 DragSail Digital Twin**, a research-grade orbital simulation engine designed to model the long-term deorbit dynamics of thin-film drag sails in Low Earth Orbit (LEO).
+This workspace (`OPTIMIZED MONTECARLO + RKF`) contains the optimized, crash-immune **14-DOF DragSail Research Engine** designed to generate publication-grade deorbit datasets, Monte Carlo statistical confidence bounds, CSV telemetry logs, and 300-DPI figures for thin-film drag sails in Low Earth Orbit (LEO).
 
-Unlike standard generalized propagators (like SGP4 or secular averaging), this engine uses a pure **Runge-Kutta-Fehlberg 4(5) (RKF45)** numerical integrator to continuously solve a fully coupled 14-element state vector (`[r, v, q, w, Area]`). It accurately simulates complex, non-conservative aerodynamic and attitude perturbations at a micro-step level.
-
----
-
-## 🚀 Key Physics Models
-
-### 1. Free Molecular Flow & Sentman GSI
-Standard aerodynamics do not apply in LEO. The engine uses the **Sentman Gas-Surface Interaction (GSI) model** to calculate dynamic drag coefficients ($C_D$) based on atmospheric molecular temperature, molecular speed ratio, and the continuous tumbling Angle of Attack (AoA).
-
-### 2. Space Weather (NRLMSISE-00)
-Atmospheric density is calculated using the US Naval Research Laboratory's **NRLMSISE-00** empirical model. The simulation ingests historical and predicted Solar Flux ($F_{10.7}$) and Geomagnetic indices ($A_p$), allowing the sail's decay to dynamically react to the 11-year solar cycle.
-
-### 3. Structural Warping & Billowing
-Drag sails are not rigid bodies. Under dynamic pressure ($P_{dyn}$), the sail billows, reducing its effective frontal area. This code includes a structural deflation factor tied directly to the **Young's Modulus ($E$)** of the selected material (Kapton/Mylar).
-
-### 4. Thermal-Optical Degradation
-As the sail ages in the LEO environment due to Atomic Oxygen (ATOX) and UV radiation, its absorptivity increases. The engine dynamically reduces the reflectivity coefficient ($C_R$) over the satellite's lifetime, dampening the Solar Radiation Pressure (SRP) vectors.
-
-### 5. High-Order Perturbations
-*   **Gravity Gradient Torque:** Actively induces chaotic tumbling by mapping the differential gravitational pull across the deployed boom geometry.
-*   **J2-J6 Spherical Harmonics:** Models the Earth's oblateness for accurate nodal regression.
-*   **Luni-Solar Ephemeris:** Third-body gravitational perturbations from the Sun and Moon.
-*   **Dual-Cone Eclipse:** Analyzes Umbra and Penumbra transitions for highly accurate SRP shadow mapping.
+The core **Runge-Kutta-Fehlberg 4(5) (`rkf45.m`)** numerical integrator remains 100% untouched textbook mathematics, solving the fully coupled 14-element state vector (`[r, v, q, w, Area]`). All legacy 3D GUI visualization bloat and unused scripts have been stripped out in favor of pure numerical performance, RAM safety, and power-cut immunity.
 
 ---
 
-## 💻 Running the Simulation
+## Key Physics & Engineering Features
 
-### 1. Standard Single Run
-To run a single, deterministic simulation of the satellite's lifespan:
-1. Open MATLAB.
-2. Ensure the **Aerospace Toolbox** is installed.
-3. Open and run `run_mission.m`.
-4. The output will be logged as a `.csv` file in the root directory.
-
-### 2. Monte Carlo Statistical Analysis
-For research paper graphics and confidence intervals, use the Parallel Monte Carlo script. This requires a multi-core processor (e.g., 40-thread Xeon) and the **Parallel Computing Toolbox**.
-1. Open MATLAB.
-2. Run `monte_carlo_master.m`.
-3. The script will inject 1-sigma uncertainties into altitude, atmospheric conditions, and material stiffness, executing dozens of simulations simultaneously across all logical cores.
+1. **Free Molecular Flow & Sentman GSI (`Dynamics/rates_drag.m`)**
+   Calculates dynamic drag coefficients ($C_D$) using the Sentman Gas-Surface Interaction model based on local atmospheric temperature, molecular speed ratio ($s$), and 6-DOF tumbling Angle of Attack.
+2. **NRLMSISE-00 Space Weather with $O(1)$ Grid Interpolation (`Environment/atmosphere.m`)**
+   Ingests historical and forecasted Solar Flux ($F_{10.7}$, $F_{10.7A}$) and Geomagnetic ($A_p$) indices using zero-overhead Fliegel–Van Flandern Julian Date arithmetic and direct $O(1)$ array lookup.
+3. **Structural Warping & Billowing (`Dynamics/rates_drag.m`)**
+   Models membrane deflection under dynamic pressure ($P_{\text{dyn}}$) inversely proportional to the material's Young's Modulus ($E$).
+4. **ATOX Linear Perforation & UV Thermal-Optical Darkening (`Propagation/propagate_orbit.m`, `Dynamics/rates_SRP.m`)**
+   Models linear thickness/area erosion from Atomic Oxygen (clamped safely at $A \ge 0$) alongside progressive UV darkening of reflectivity ($C_R$).
+5. **High-Order Perturbations**
+   * **EGM96 $10 \times 10$ Spherical Harmonics** (`rates_gravity_spherical.m`)
+   * **Gravity Gradient Torque** & **6-DOF Euler/Quaternion Attitude Dynamics** (`rates_gravity_gradient.m`, `attitude_dynamics.m`)
+   * **Luni-Solar Third-Body Ephemeris** (`rates_sun.m`, `rates_moon.m`)
+   * **Dual-Cone Umbra/Penumbra Eclipse** (`eclipse.m`)
+6. **Power-Cut Immunity & Memory Safety**
+   * Atomic 50-day checkpoints (`checkpoint_<tag>.mat`) with configuration signature verification and deterministic per-run RNG seeding (`RandStream('mt19937ar')`).
+   * Bounded per-chunk telemetry logging prevents RAM overflow across 20-worker parallel runs while preserving exact full-precision RKF45 state handoff between chunks.
 
 ---
 
-## ⚙️ Requirements
-*   **MATLAB R2023b or higher**
-*   Aerospace Toolbox
-*   Parallel Computing Toolbox (For Monte Carlo executions)
-*   Optimization Toolbox
+## Running the Research Engine
 
-*Note: Legacy `.csv` logs and outdated secular engines have been permanently purged from this branch to maintain research fidelity.*
+### 1. Single Deterministic Mission
+```bash
+matlab -batch "master_simulation"
+```
+Outputs `Simulation_Data_<Tag>_<Timestamp>.csv` and four 300-DPI PNG plots (`_Altitude_Decay.png`, `_Sail_Area.png`, `_Orbital_Elements.png`, `_3D_Trajectory.png`).
+
+### 2. 20-Core Parallel Monte Carlo Campaign
+```bash
+matlab -batch "monte_carlo_master"
+```
+Outputs `MC_<Sat>_<Mat>_<Alt>km_<Mass>kg_Summary.csv`, `_Results.mat`, `_Altitude.png`, and `_Area.png`.

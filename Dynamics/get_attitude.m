@@ -7,8 +7,8 @@ function R_body2eci = get_attitude(state, sc)
 
     Inputs
     ------
-    state   : 6x1 spacecraft state vector [x; y; z; vx; vy; vz] (km, km/s)
-    sc      : Spacecraft structure with sc.attitude
+    state   : 6x1 to 14x1 spacecraft state vector
+    sc      : Spacecraft structure
 
     Output
     ------
@@ -19,8 +19,11 @@ function R_body2eci = get_attitude(state, sc)
 r = state(1:3);
 v = state(4:6);
 
-if length(state) >= 10
-    % 6-DOF Mode: Extract Quaternion
+is_aerostable = (isfield(sc, 'attitude_mode') && strcmpi(sc.attitude_mode, 'aerostable')) || ...
+                (isfield(sc, 'attitude') && isfield(sc.attitude, 'mode') && strcmpi(sc.attitude.mode, 'fixed_vvlh') && length(state) < 10);
+
+if length(state) >= 10 && ~is_aerostable
+    % 6-DOF Tumbling Mode: Extract Quaternion
     q = state(7:10);
     q = q / norm(q);
     q0 = q(1); q1 = q(2); q2 = q(3); q3 = q(4);
@@ -31,40 +34,36 @@ if length(state) >= 10
         2*(q1*q2 + q0*q3),   1 - 2*(q1^2 + q3^2), 2*(q2*q3 - q0*q1);
         2*(q1*q3 - q0*q2),   2*(q2*q3 + q0*q1),   1 - 2*(q1^2 + q2^2)
     ];
-elseif strcmpi(sc.attitude.mode, 'fixed_vvlh')
-    % Define the Velocity-Vector Local Horizontal (VVLH) frame
+elseif is_aerostable
+    % Aerostable / VVLH Mode:
     % X-axis: Along the velocity vector
     % Y-axis: Normal to the orbital plane (r x v)
     % Z-axis: Completes the right-hand triad (X x Y)
-
     x_vvlh = v / norm(v);
-    
-    h_vec = cross(r, v);
+    h_vec = [r(2)*v(3) - r(3)*v(2);
+             r(3)*v(1) - r(1)*v(3);
+             r(1)*v(2) - r(2)*v(1)];
     y_vvlh = h_vec / norm(h_vec);
-    
-    z_vvlh = cross(x_vvlh, y_vvlh);
+    z_vvlh = [x_vvlh(2)*y_vvlh(3) - x_vvlh(3)*y_vvlh(2);
+              x_vvlh(3)*y_vvlh(1) - x_vvlh(1)*y_vvlh(3);
+              x_vvlh(1)*y_vvlh(2) - x_vvlh(2)*y_vvlh(1)];
 
-    % Rotation matrix from VVLH to ECI
     R_vvlh2eci = [x_vvlh(:), y_vvlh(:), z_vvlh(:)];
 
-    % Extract dummy Euler angles (degrees to radians)
-    roll  = deg2rad(sc.attitude.roll);
-    pitch = deg2rad(sc.attitude.pitch);
-    yaw   = deg2rad(sc.attitude.yaw);
+    if isfield(sc, 'attitude') && isfield(sc.attitude, 'roll')
+        roll  = deg2rad(sc.attitude.roll);
+        pitch = deg2rad(sc.attitude.pitch);
+        yaw   = deg2rad(sc.attitude.yaw);
 
-    % Rotation matrices (1-2-3 sequence: Roll, Pitch, Yaw)
-    Rx = [1, 0, 0; 0, cos(roll), -sin(roll); 0, sin(roll), cos(roll)];
-    Ry = [cos(pitch), 0, sin(pitch); 0, 1, 0; -sin(pitch), 0, cos(pitch)];
-    Rz = [cos(yaw), -sin(yaw), 0; sin(yaw), cos(yaw), 0; 0, 0, 1];
-
-    % Rotation from Body to VVLH
-    R_body2vvlh = Rz * Ry * Rx;
-
-    % Total Rotation from Body to ECI
-    R_body2eci = R_vvlh2eci * R_body2vvlh;
-
+        Rx = [1, 0, 0; 0, cos(roll), -sin(roll); 0, sin(roll), cos(roll)];
+        Ry = [cos(pitch), 0, sin(pitch); 0, 1, 0; -sin(pitch), 0, cos(pitch)];
+        Rz = [cos(yaw), -sin(yaw), 0; sin(yaw), cos(yaw), 0; 0, 0, 1];
+        R_body2vvlh = Rz * Ry * Rx;
+        R_body2eci = R_vvlh2eci * R_body2vvlh;
+    else
+        R_body2eci = R_vvlh2eci;
+    end
 else
-    % Default fallback: Inertially fixed (Body = ECI)
     R_body2eci = eye(3);
 end
 

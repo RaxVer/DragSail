@@ -1,51 +1,69 @@
 % =========================================================================
-% MONTE CARLO MASTER SCRIPT (40-CORE PARALLEL EXECUTION)
+% MONTE CARLO MASTER SCRIPT (PARALLEL RESEARCH EXECUTION)
 % =========================================================================
-% This script fires up the Parallel Computing Toolbox to utilize the 40-core
-% Xeon processor. It runs dozens of simulations simultaneously, injecting
-% slight 1-sigma uncertainties into the physical environment to generate
-% research-grade statistical confidence bounds.
+% Utilizes the Parallel Computing Toolbox to execute 20 simultaneous
+% 14-DOF RKF45 simulations with deterministic per-run seeding, 50-day
+% power-safe checkpointing, summary CSV export, and 300-DPI spaghetti plots.
 
 clc; clear; close all;
-addpath(genpath(pwd)); % Crucial: Adds all subdirectories to the path for the parallel workers
+addpath(genpath(pwd)); % Adds all subdirectories to the path for parallel workers
 
 %% 1. BASELINE CONFIGURATION
 % Change these parameters to test different satellites or orbits
-base_altitude = 689; % Baseline initial altitude (km)
-base_satellite = '3U'; % Options: '1U', '3U', '6U', '12U'
-base_mass = 3.5;     % Satellite mass (kg)
-base_area = 4.0;     % Drag sail area (m^2)
-base_material = 'Kapton'; % Options: 'Kapton', 'Mylar', 'CP1', 'Teflon'
+base_altitude = 689;             % Baseline initial altitude (km)
+base_satellite = '3U';           % Options: '1U', '3U', '6U', '12U'
+base_mass = 3.5;                 % Satellite mass (kg)
+base_area = 4.0;                 % Drag sail area (m^2)
+base_material = 'Kapton';        % Options: 'Kapton', 'Mylar', 'CP1', 'Teflon'
 base_launch_date = [2017, 5, 4]; % [Year, Month, Day]
 
 %% 2. Initialize 20-Worker Parallel Pool
+N_runs = 20; % 20 simultaneous simulations (safe for 39 GiB RAM)
+
 poolobj = gcp('nocreate');
 if isempty(poolobj)
     disp('Starting 20-Worker Parallel Pool...');
-    parpool('local', 20); 
+    c = parcluster('local');
+    c.NumWorkers = max(c.NumWorkers, N_runs);
+    parpool(c, N_runs); 
 end
 
-%% 3. Monte Carlo Setup
-N_runs = 20; % Exactly 20 simultaneous simulations (fits perfectly in 39 GiB RAM)
+%% 3. Monte Carlo Setup & Deterministic Perturbation Table
 deorbit_times = zeros(N_runs, 1);
+alt_variations = zeros(N_runs, 1);
+warp_multipliers = zeros(N_runs, 1);
+weather_multipliers = zeros(N_runs, 1);
+
+% Deterministically generate 1-sigma perturbations per run ID so power-cut
+% resumes always use the exact same physical parameters for every run_id
+for i = 1:N_runs
+    s_rng = RandStream('mt19937ar', 'Seed', 10000 + i);
+    alt_variations(i)      = 5.0 * randn(s_rng);          % +/- 5 km (1-sigma)
+    warp_multipliers(i)    = 1.0 + 0.10 * randn(s_rng);   % +/- 10% stiffness (1-sigma)
+    weather_multipliers(i) = 1.0 + 0.05 * randn(s_rng);   % +/- 5% atmospheric density (1-sigma)
+end
 
 all_t = cell(N_runs, 1);
 all_alt = cell(N_runs, 1);
 all_area = cell(N_runs, 1);
 
-% Check for any previously completed run checkpoints
+% Check for any previously completed run checkpoints matching this configuration
+config_sig = sprintf('%s_%s_%dkm_%gkg_%gm2', base_satellite, base_material, round(base_altitude), base_mass, base_area);
 completed_mask = false(N_runs, 1);
+
 for i = 1:N_runs
     done_file = sprintf('MC_Run_%d_done.mat', i);
     if isfile(done_file)
         try
             cp = load(done_file);
-            deorbit_times(i) = cp.deorbit_time_years;
-            all_t{i} = cp.t_down;
-            all_alt{i} = cp.alt_down;
-            all_area{i} = cp.area_down;
-            completed_mask(i) = true;
-            fprintf('[CHECKPOINT LOADED] Run %d already finished (Deorbit: %.3f years)\n', i, deorbit_times(i));
+            if (~isfield(cp, 'config_sig') || strcmpi(cp.config_sig, config_sig))
+                deorbit_times(i) = cp.deorbit_time_years;
+                all_t{i} = cp.t_down;
+                all_alt{i} = cp.alt_down;
+                all_area{i} = cp.area_down;
+                completed_mask(i) = true;
+                fprintf('[CHECKPOINT LOADED] Run %d already finished (Deorbit: %.3f years)\n', i, deorbit_times(i));
+            end
         catch
             completed_mask(i) = false;
         end
@@ -59,68 +77,90 @@ disp(['Initiating Monte Carlo RKF45: ', num2str(length(runs_to_run)), ' runs to 
 parfor idx = 1:length(runs_to_run)
     i = runs_to_run(idx);
     
-    % --- INJECT STATISTICAL UNCERTAINTIES (1-Sigma Perturbations) ---
-    alt_variation = 5 * randn(); 
-    warp_multiplier = 1.0 + (0.10 * randn());
-    weather_multiplier = 1.0 + (0.05 * randn());
+    alt_var     = alt_variations(i);
+    warp_mult   = warp_multipliers(i);
+    weather_mult = weather_multipliers(i);
     
     % --- RUN THE CORE ENGINE WITH RUN ID CHECKPOINTING ---
     try
-        [deorbit_times(i), t_down, alt_down, area_down] = run_mission_parallel(base_altitude, base_satellite, base_mass, base_area, base_material, base_launch_date, alt_variation, warp_multiplier, weather_multiplier, i);
+        [deorbit_times(i), t_down, alt_down, area_down] = run_mission_parallel( ...
+            base_altitude, base_satellite, base_mass, base_area, base_material, ...
+            base_launch_date, alt_var, warp_mult, weather_mult, i);
         
         all_t{i} = t_down;
         all_alt{i} = alt_down;
         all_area{i} = area_down;
         
-        disp(['[Core ', num2str(i), '] Simulation completed successfully and saved to disk.']);
+        disp(['[Worker ', num2str(i), '] Simulation completed successfully and saved to disk.']);
     catch ME
-        disp(['[Core ', num2str(i), '] Simulation FAILED: ', ME.message]);
+        disp(['[Worker ', num2str(i), '] Simulation FAILED: ', ME.message]);
         deorbit_times(i) = NaN;
     end
     
 end
 
-%% 4. Statistical Output
+%% 5. Statistical Output & Summary Table
 disp('====================================================');
 disp('MONTE CARLO STATISTICAL ANALYSIS COMPLETE');
 disp('====================================================');
 valid_runs = deorbit_times(~isnan(deorbit_times));
-disp(['Successful Runs: ', num2str(length(valid_runs)), ' / ', num2str(N_runs)]);
-disp(['Mean Deorbit Time: ', num2str(mean(valid_runs)), ' years']);
-disp(['95% Confidence Bounds: ', num2str(prctile(valid_runs, 2.5)), ' to ', num2str(prctile(valid_runs, 97.5)), ' years']);
+disp(['Successful Runs       : ', num2str(length(valid_runs)), ' / ', num2str(N_runs)]);
+if ~isempty(valid_runs)
+    disp(['Mean Deorbit Time     : ', num2str(mean(valid_runs)), ' years (', num2str(mean(valid_runs)*365.25), ' days)']);
+    disp(['Std Dev Deorbit Time  : ', num2str(std(valid_runs)), ' years']);
+    disp(['95% Confidence Bounds : ', num2str(prctile(valid_runs, 2.5)), ' to ', num2str(prctile(valid_runs, 97.5)), ' years']);
+end
 
-%% 5. GENERATE SPAGHETTI PLOTS
+%% 6. GENERATE SPAGHETTI PLOTS & EXPORT RESEARCH DATASETS
 disp('Generating Monte Carlo visualization graphs...');
-fig1 = figure('Name', 'Monte Carlo Analysis: Altitude Decay', 'Position', [100, 100, 800, 600]);
+filename_prefix = sprintf('MC_%s_%s_%dkm_%gkg', base_satellite, base_material, round(base_altitude), base_mass);
+
+fig1 = figure('Name', 'Monte Carlo Analysis: Altitude Decay', 'Visible', 'off', 'Color', 'w', 'Position', [100, 100, 850, 600]);
 hold on; grid on;
 for i = 1:N_runs
     if ~isempty(all_t{i})
-        plot(all_t{i}, all_alt{i}, 'b', 'LineWidth', 0.5, 'Color', [0 0 1 0.3]); % Semi-transparent blue
+        plot(all_t{i}, all_alt{i}, 'b', 'LineWidth', 0.6, 'Color', [0 0 1 0.35]);
     end
 end
-title('Monte Carlo (40 Runs): Altitude Decay Profile', 'FontSize', 14, 'FontWeight', 'bold');
-xlabel('Time (Years)', 'FontSize', 12);
-ylabel('Altitude (km)', 'FontSize', 12);
-set(gca, 'FontSize', 11);
+title(sprintf('Monte Carlo (%d Runs): Altitude Decay Profile (%s, %s, %d km)', N_runs, base_satellite, base_material, round(base_altitude)), 'FontSize', 13, 'FontWeight', 'bold', 'Color', 'k');
+xlabel('Time (Years)', 'FontSize', 12, 'Color', 'k');
+ylabel('Altitude (km)', 'FontSize', 12, 'Color', 'k');
+set(gca, 'FontSize', 11, 'Color', 'w', 'XColor', 'k', 'YColor', 'k', 'GridColor', [0.15 0.15 0.15]);
 
-fig2 = figure('Name', 'Monte Carlo Analysis: Sail Area Degradation', 'Position', [150, 150, 800, 600]);
+fig2 = figure('Name', 'Monte Carlo Analysis: Sail Area Degradation', 'Visible', 'off', 'Color', 'w', 'Position', [150, 150, 850, 600]);
 hold on; grid on;
 for i = 1:N_runs
     if ~isempty(all_t{i})
-        plot(all_t{i}, all_area{i}, 'r', 'LineWidth', 0.5, 'Color', [1 0 0 0.3]); % Semi-transparent red
+        plot(all_t{i}, all_area{i}, 'r', 'LineWidth', 0.6, 'Color', [1 0 0 0.35]);
     end
 end
-title('Monte Carlo (40 Runs): Effective Sail Area (Warping + Deflation)', 'FontSize', 14, 'FontWeight', 'bold');
-xlabel('Time (Years)', 'FontSize', 12);
-ylabel('Effective Area (m^2)', 'FontSize', 12);
-set(gca, 'FontSize', 11);
+title(sprintf('Monte Carlo (%d Runs): Effective Sail Area (%s, %s, %d km)', N_runs, base_satellite, base_material, round(base_altitude)), 'FontSize', 13, 'FontWeight', 'bold', 'Color', 'k');
+xlabel('Time (Years)', 'FontSize', 12, 'Color', 'k');
+ylabel('Nominal Sail Area (m^2)', 'FontSize', 12, 'Color', 'k');
+set(gca, 'FontSize', 11, 'Color', 'w', 'XColor', 'k', 'YColor', 'k', 'GridColor', [0.15 0.15 0.15]);
 
-% Save the massive dataset and high-res images
-disp('Saving High-Resolution Graphics...');
-% Create dynamic filenames based on configuration
-filename_prefix = sprintf('MC_%s_%dkm_%dkg', base_material, base_altitude, base_mass);
-exportgraphics(fig1, [filename_prefix, '_Altitude.png'], 'Resolution', 300);
-exportgraphics(fig2, [filename_prefix, '_Area.png'], 'Resolution', 300);
+disp('Saving High-Resolution Graphics & Research Tables...');
+exportgraphics(fig1, [filename_prefix, '_Altitude.png'], 'Resolution', 300, 'BackgroundColor', 'white');
+exportgraphics(fig2, [filename_prefix, '_Area.png'], 'Resolution', 300, 'BackgroundColor', 'white');
+close(fig1);
+close(fig2);
 
-save([filename_prefix, '_Results.mat'], 'deorbit_times', 'all_t', 'all_alt', 'all_area');
-disp(['All data and 300-DPI images saved with prefix: ', filename_prefix]);
+% Export Run-by-Run Summary CSV for Research Paper Tables
+summary_table = table( ...
+    (1:N_runs)', ...
+    base_altitude + alt_variations, ...
+    alt_variations, ...
+    warp_multipliers, ...
+    weather_multipliers, ...
+    deorbit_times, ...
+    deorbit_times * 365.25, ...
+    'VariableNames', {'Run_ID', 'Initial_Altitude_km', 'Alt_Perturbation_km', ...
+                      'Stiffness_Multiplier', 'Weather_Multiplier', ...
+                      'Deorbit_Time_Years', 'Deorbit_Time_Days'});
+writetable(summary_table, [filename_prefix, '_Summary.csv']);
+
+save([filename_prefix, '_Results.mat'], ...
+    'deorbit_times', 'alt_variations', 'warp_multipliers', 'weather_multipliers', ...
+    'all_t', 'all_alt', 'all_area', 'summary_table');
+
+disp(['All data, summary CSV, and 300-DPI images saved with prefix: ', filename_prefix]);

@@ -14,18 +14,28 @@ function [dq, dw] = attitude_dynamics(q, w, torques, inertia)
     % Normalize quaternion to prevent numerical drift
     q = q / norm(q);
 
-    % Quaternion kinematics (Scalar first)
-    % dq = 0.5 * Omega * q
-    Omega = [ 0,    -w(1), -w(2), -w(3);
-              w(1),  0,     w(3), -w(2);
-              w(2), -w(3),  0,     w(1);
-              w(3),  w(2), -w(1),  0];
+    % Quaternion kinematics (Scalar first): dq = 0.5 * Omega * q
+    wx = w(1); wy = w(2); wz = w(3);
+    q0 = q(1); q1 = q(2); q2 = q(3); q3 = q(4);
+
+    dq = 0.5 * [ -wx*q1 - wy*q2 - wz*q3;
+                  wx*q0 + wz*q2 - wy*q3;
+                  wy*q0 - wz*q1 + wx*q3;
+                  wz*q0 + wy*q1 - wx*q2 ];
     
-    dq = 0.5 * Omega * q;
-    
-    % Euler's rigid body equations
-    % I * dw + w x (I * w) = torques
-    % dw = inv(I) * (torques - cross(w, I * w))
-    dw = inertia \ (torques - cross(w, inertia * w));
+    % Euler's rigid body equations: I * dw + w x (I * w) = torques
+    Iw = inertia * w;
+    w_cross_Iw = [ wy*Iw(3) - wz*Iw(2);
+                   wz*Iw(1) - wx*Iw(3);
+                   wx*Iw(2) - wy*Iw(1) ];
+    rhs = torques - w_cross_Iw;
+
+    if inertia(1,2) == 0 && inertia(1,3) == 0 && inertia(2,3) == 0
+        dw = [ rhs(1) / inertia(1,1);
+               rhs(2) / inertia(2,2);
+               rhs(3) / inertia(3,3) ];
+    else
+        dw = inertia \ rhs;
+    end
 
 end

@@ -1,37 +1,39 @@
 % =========================================================================
-% MASTER SIMULATION SCRIPT (SOLE RKF ENGINE)
+% MASTER SIMULATION SCRIPT (OPTIMIZED RKF45 RESEARCH ENGINE)
 % =========================================================================
-% Use this script to define all simulation parameters and execute the digital twin.
-% This version uses exclusively the high-fidelity RKF45 integrator.
+% Use this script to define all simulation parameters and execute the
+% high-fidelity 14-DOF RKF45 orbital decay digital twin for research data
+% generation, CSV telemetry logging, and 300-DPI publication plots.
 
 addpath(genpath(pwd)); 
 clc;
 
 %% 1. BASELINE CONFIGURATION (CanX-7 Default)
 % Change these parameters to test different satellites or orbits
-base_altitude = 689; % Initial deployment altitude (km)
-base_satellite = '3U'; % Options: '1U', '3U', '6U', '12U'
-base_mass = 3.5; % Satellite mass (kg)
-base_area = 4.0; % Drag sail area (m^2)
-base_material = 'Kapton'; % Options: 'Kapton', 'Mylar', 'CP1', 'Teflon'
+base_altitude = 689;             % Initial deployment altitude (km)
+base_satellite = '3U';           % Options: '1U', '3U', '6U', '12U'
+base_mass = 3.5;                 % Satellite mass (kg)
+base_area = 4.0;                 % Drag sail area (m^2)
+base_material = 'Kapton';        % Options: 'Kapton', 'Mylar', 'CP1', 'Teflon'
 base_launch_date = [2017, 5, 4]; % [Year, Month, Day]
 
 %% 2. ORBITAL PARAMETERS (r, v)
 Re = 6378.1363;
+mu = 398600.4418;
 h = base_altitude; 
-r0 = [Re+h; 0; 0];
+r0 = [Re + h; 0; 0];
 
-v_mag = sqrt(398600.4418/(Re+h));
-inc = 98.2 * (pi/180);
-v0 = [0; v_mag*cos(inc); v_mag*sin(inc)];
+v_mag = sqrt(mu / (Re + h));
+inc = 98.2 * (pi / 180);
+v0 = [0; v_mag * cos(inc); v_mag * sin(inc)];
 
 %% 3. SIMULATION DURATION
-duration_days = inf; % Run until it hits 100km
+duration_days = inf; % Run until re-entry at 100 km
 
 if isinf(duration_days)
-    tf = 25 * 365.25 * 86400; % Hard cap at 25 years
+    tf = 25 * 365.25 * 86400; % Hard cap at 25 years (seconds)
 else
-    tf = duration_days * 86400; % Convert to seconds
+    tf = duration_days * 86400;
 end
 
 %% 4. SOLAR CYCLE FORECAST
@@ -52,7 +54,14 @@ switch lower(base_satellite)
     otherwise
         sc = CubeSat_3U(); 
 end
-sc.mass = base_mass; 
+
+% Update mass and recompute inertia tensor consistently for true mass
+sc.mass = base_mass;
+I_xx = (1/12) * sc.mass * (sc.body.width^2 + sc.body.height^2);
+I_yy = (1/12) * sc.mass * (sc.body.length^2 + sc.body.height^2);
+I_zz = (1/12) * sc.mass * (sc.body.length^2 + sc.body.width^2);
+sc.inertia = diag([I_xx, I_yy, I_zz]);
+
 sc.attitude_mode = 'tumbling'; % Options: 'tumbling', 'aerostable'
 sc.sail.is_deployed = true;    
 sc.sail.area = base_area; 
@@ -70,33 +79,25 @@ switch lower(base_material)
         sc.sail.material = Aluminized_Kapton();
 end
 
-
-%% 5. PERTURBATIONS
-% Choose which physics engines to enable
-% Options: 'J2' (EGM96), 'Drag', 'SRP', 'Sun', 'Moon'
+%% 6. PERTURBATIONS
+% Options: 'J2' (EGM96 10x10), 'Drag', 'SRP', 'Sun', 'Moon'
 effects = {'J2', 'Drag', 'SRP', 'Sun', 'Moon'};
 
-%% 6. DISPLAY & VISUALIZATION SETTINGS
-% Note: RKF45 High Fidelity Engine is permanently locked in for this codebase.
-
-% Modes: 
-% 'realtime' - Live 3D Earth animation (Requires SpeedMultiplier)
-% 'static'   - Generates analytical plots (Altitude, Keplerian elements) at the end
-% 'both'     - Realtime animation followed by static plots
+%% 7. OUTPUT & EXPORT SETTINGS
+% Modes:
+%   'static' - Generates 300-DPI research plots and prints mission report
+%   'none'   - Headless batch execution (CSV export only)
 Display.Mode = 'static';
-Display.SpeedMultiplier = 800; % Time acceleration for 'realtime' rendering (e.g. 250x real-time)
-
-%% 7. DATA EXPORT
-% Automatically export the trajectory and Classical Orbital Elements (COE) to a CSV file
 Display.ExportCSV = true; 
+Display.Tag = sprintf('%s_%s_%dkm_%gkg', base_satellite, base_material, round(base_altitude), base_mass);
 
 %% 8. EXECUTE MISSION
 disp('======================================================');
-disp('Starting Digital Twin High-Fidelity Simulation...');
-disp(['Start Date: ', datestr(datetime(start_date, 'ConvertFrom', 'juliandate'))]);
-disp(['Duration: ', num2str(duration_days), ' days']);
-disp(['Display Mode: ', Display.Mode]);
+disp('Starting Digital Twin High-Fidelity RKF45 Simulation...');
+disp(['Configuration : ', Display.Tag]);
+disp(['Start Date    : ', datestr(datetime(start_date, 'ConvertFrom', 'juliandate'))]);
+disp(['Duration      : ', num2str(duration_days), ' days']);
+disp(['Output Mode   : ', Display.Mode]);
 disp('======================================================');
 
-% The run_mission function handles data extraction, propagation, and plotting automatically
 run_mission(r0, v0, tf, sc, effects, Display, start_date);

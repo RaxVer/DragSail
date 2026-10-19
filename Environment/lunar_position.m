@@ -10,7 +10,7 @@ function r_moon = lunar_position(jd)
 % ------------------------------------------------------------------------
 
 %% Earth's radius (km):
-RE = 6378;
+RE = 6378.1363;
 
 % ---------------------- implementation ----------------------
 
@@ -61,7 +61,7 @@ n = sind(obliquity)*cosd(e_lat)*sind(e_long) ...
 dist = RE/sind(h_par);
 
 %% Moon's geocentric equatorial position vector (km):
-r_moon = dist*[l m n];
+r_moon = dist*[l; m; n];
 
 end %lunar_position
 

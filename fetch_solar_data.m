@@ -74,4 +74,4 @@ solar_database.F107A_high = movmean(F107_high, 81);
 solar_database.Ap_high = 5 + 10 * (F107_high - F107_base) / max(F107_high - F107_base);
 
 save('Environment/solar_weather_database.mat', 'solar_database');
-disp('Database saved to Version_6/Environment!');
+disp('Database saved to Environment/solar_weather_database.mat!');

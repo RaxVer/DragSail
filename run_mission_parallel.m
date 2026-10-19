@@ -2,22 +2,24 @@ function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_paralle
 % =========================================================================
 % PARALLEL MISSION RUNNER FOR MONTE CARLO
 % =========================================================================
-% This function is called by the parfor loop in monte_carlo_master.m.
-% It injects statistical noise into the starting parameters and returns
-% the final deorbit time as well as downsampled histories for spaghetti plots.
+% Called by the parfor loop in monte_carlo_master.m.
+% Injects statistical 1-sigma uncertainties into the starting parameters,
+% executes the 14-DOF RKF45 engine with 50-day power-safe checkpointing,
+% and returns the final deorbit time and 1000-point downsampled profiles.
 
 %% 1. ORBITAL PARAMETERS (r, v)
-% Force background workers to resolve ALL paths independently
+% Force background workers to resolve all paths independently
 root_dir = fileparts(mfilename('fullpath'));
 addpath(genpath(root_dir));
 
 Re = 6378.1363;
+mu = 398600.4418;
 h = base_alt + alt_variation; % Inject altitude uncertainty (+/- 5 km)
-r0 = [Re+h; 0; 0];
+r0 = [Re + h; 0; 0];
 
-v_mag = sqrt(398600.4418/(Re+h));
-inc = 98.2 * (pi/180);
-v0 = [0; v_mag*cos(inc); v_mag*sin(inc)];
+v_mag = sqrt(mu / (Re + h));
+inc = 98.2 * (pi / 180);
+v0 = [0; v_mag * cos(inc); v_mag * sin(inc)];
 
 %% 2. SIMULATION DURATION
 tf = 25 * 365.25 * 86400; % Hard cap at 25 years (seconds)
@@ -25,7 +27,7 @@ tf = 25 * 365.25 * 86400; % Hard cap at 25 years (seconds)
 %% 3. SOLAR CYCLE FORECAST
 start_date = juliandate(datetime(base_launch_date(1), base_launch_date(2), base_launch_date(3), 'TimeZone', 'UTC')); 
 global SolarForecast;
-SolarForecast = 'Low'; % We will modulate this indirectly via weather_multiplier
+SolarForecast = 'Low';
 
 %% 4. SPACECRAFT CONFIGURATION
 switch lower(base_satellite)
@@ -38,9 +40,16 @@ switch lower(base_satellite)
     case '12u'
         sc = CubeSat_12U();
     otherwise
-        sc = CubeSat_3U(); % Default to CanX-7 baseline
+        sc = CubeSat_3U();
 end
+
+% Update mass and recompute inertia tensor consistently for true mass
 sc.mass = base_mass; 
+I_xx = (1/12) * sc.mass * (sc.body.width^2 + sc.body.height^2);
+I_yy = (1/12) * sc.mass * (sc.body.length^2 + sc.body.height^2);
+I_zz = (1/12) * sc.mass * (sc.body.length^2 + sc.body.width^2);
+sc.inertia = diag([I_xx, I_yy, I_zz]);
+
 sc.attitude_mode = 'tumbling'; 
 sc.sail.is_deployed = true;    
 sc.sail.area = base_area; 
@@ -55,21 +64,18 @@ switch lower(base_material)
     case 'teflon'
         sc.sail.material = Teflon_FEP();
     otherwise
-        sc.sail.material = Aluminized_Kapton(); % Default fallback
+        sc.sail.material = Aluminized_Kapton();
 end 
 
-% Inject warp uncertainty into the material stiffness (E) conceptually
+% Inject Monte Carlo uncertainties and cap per-chunk logged points for RAM safety
 sc.warp_multiplier = warp_multiplier;
 sc.weather_multiplier = weather_multiplier;
+sc.max_chunk_pts = 1000;
 
 %% 5. PERTURBATIONS
 effects = {'J2', 'Drag', 'SRP', 'Sun', 'Moon'};
 
-%% 6. DISPLAY & VISUALIZATION SETTINGS (HEADLESS FOR PARALLEL)
-Display.Mode = 'none';
-Display.ExportCSV = false; % Do not write CSVs during parallel execution to avoid file locks
-
-%% 7. EXECUTE MISSION (Pragmatic 1e-6 Tolerance)
+%% 6. EXECUTE MISSION (Pragmatic 1e-6 Tolerance)
 if nargin < 10 || isempty(run_id)
     ck_tag = 'none';
 else
@@ -77,10 +83,10 @@ else
 end
 
 [t, state] = propagate_orbit( ...
-    r0,...
-    v0,...
-    [0 tf],...
-    sc,...
+    r0, ...
+    v0, ...
+    [0 tf], ...
+    sc, ...
     effects, ...
     1e-6, ...
     start_date, ...
@@ -89,33 +95,37 @@ end
 % Calculate final deorbit time in years
 deorbit_time_years = t(end) / (365.25 * 86400);
 
-%% 8. DATA DOWNSAMPLING FOR PLOTTING
-% Interpolate to exactly 1000 points per simulation
+%% 7. VECTORIZED DATA DOWNSAMPLING FOR PLOTTING
 num_pts = 1000;
 t_down = linspace(t(1), t(end), num_pts)';
-alt_full = zeros(length(t), 1);
-for k = 1:length(t)
-    alt_full(k) = norm(state(k, 1:3)) - Re;
-end
+alt_full = vecnorm(state(:, 1:3), 2, 2) - Re;
 
-% Check if area is in state(14)
 if size(state, 2) >= 14
     area_full = state(:, 14);
 else
     area_full = sc.sail.area * ones(length(t), 1);
 end
 
-% Interpolate
-alt_down = interp1(t, alt_full, t_down);
-area_down = interp1(t, area_full, t_down);
+% Ensure strictly increasing unique timestamps for interp1 safety
+[t_unique, ia] = unique(t, 'stable');
+alt_down = interp1(t_unique, alt_full(ia), t_down, 'linear');
+area_down = interp1(t_unique, area_full(ia), t_down, 'linear');
 
-% Convert time to years for easier plotting
+% Convert time to years for plotting
 t_down = t_down / (365.25 * 86400);
 
-% Immediately save this completed run to disk so power cuts cannot wipe it
+%% 8. ATOMIC SAVE OF COMPLETED RUN & CHECKPOINT CLEANUP
 if nargin >= 10 && ~isempty(run_id)
+    config_sig = sprintf('%s_%s_%dkm_%gkg_%gm2', base_satellite, base_material, round(base_alt), base_mass, base_area);
+    done_temp = sprintf('MC_Run_%d_done_temp.mat', run_id);
+    done_file = sprintf('MC_Run_%d_done.mat', run_id);
+    ck_file   = sprintf('checkpoint_%s.mat', ck_tag);
     try
-        save(sprintf('MC_Run_%d_done.mat', run_id), 'deorbit_time_years', 't_down', 'alt_down', 'area_down', '-v7');
+        save(done_temp, 'deorbit_time_years', 't_down', 'alt_down', 'area_down', 'config_sig', '-v7');
+        movefile(done_temp, done_file, 'f');
+        if isfile(ck_file)
+            delete(ck_file);
+        end
     catch
     end
 end
