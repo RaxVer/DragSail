@@ -70,33 +70,49 @@ for i = 1:N_runs
     end
 end
 
-runs_to_run = find(~completed_mask)';
-disp(['Initiating Monte Carlo RKF45: ', num2str(length(runs_to_run)), ' runs to compute (', num2str(sum(completed_mask)), ' already completed).']);
+num_to_run = length(runs_to_run);
+batch_alt_var = alt_variations(runs_to_run);
+batch_warp_mult = warp_multipliers(runs_to_run);
+batch_weather_mult = weather_multipliers(runs_to_run);
+batch_run_ids = runs_to_run;
+
+batch_deorbit_times = zeros(num_to_run, 1);
+batch_all_t = cell(num_to_run, 1);
+batch_all_alt = cell(num_to_run, 1);
+batch_all_area = cell(num_to_run, 1);
 
 %% 4. The Parallel For-Loop (PARFOR)
-parfor idx = 1:length(runs_to_run)
-    i = runs_to_run(idx);
-    
-    alt_var     = alt_variations(i);
-    warp_mult   = warp_multipliers(i);
-    weather_mult = weather_multipliers(i);
+parfor idx = 1:num_to_run
+    run_id       = batch_run_ids(idx);
+    alt_var      = batch_alt_var(idx);
+    warp_mult    = batch_warp_mult(idx);
+    weather_mult = batch_weather_mult(idx);
     
     % --- RUN THE CORE ENGINE WITH RUN ID CHECKPOINTING ---
     try
-        [deorbit_times(i), t_down, alt_down, area_down] = run_mission_parallel( ...
+        [d_time, t_down, alt_down, area_down] = run_mission_parallel( ...
             base_altitude, base_satellite, base_mass, base_area, base_material, ...
-            base_launch_date, alt_var, warp_mult, weather_mult, i);
+            base_launch_date, alt_var, warp_mult, weather_mult, run_id);
         
-        all_t{i} = t_down;
-        all_alt{i} = alt_down;
-        all_area{i} = area_down;
+        batch_deorbit_times(idx) = d_time;
+        batch_all_t{idx} = t_down;
+        batch_all_alt{idx} = alt_down;
+        batch_all_area{idx} = area_down;
         
-        disp(['[Worker ', num2str(i), '] Simulation completed successfully and saved to disk.']);
+        disp(['[Worker ', num2str(run_id), '] Simulation completed successfully and saved to disk.']);
     catch ME
-        disp(['[Worker ', num2str(i), '] Simulation FAILED: ', ME.message]);
-        deorbit_times(i) = NaN;
+        disp(['[Worker ', num2str(run_id), '] Simulation FAILED: ', ME.message]);
+        batch_deorbit_times(idx) = NaN;
     end
-    
+end
+
+% Map completed parallel batch results into overall Monte Carlo containers
+for idx = 1:num_to_run
+    run_id = runs_to_run(idx);
+    deorbit_times(run_id) = batch_deorbit_times(idx);
+    all_t{run_id} = batch_all_t{idx};
+    all_alt{run_id} = batch_all_alt{idx};
+    all_area{run_id} = batch_all_area{idx};
 end
 
 %% 5. Statistical Output & Summary Table
