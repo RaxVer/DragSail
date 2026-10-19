@@ -70,7 +70,10 @@ for i = 1:N_runs
     end
 end
 
+runs_to_run = find(~completed_mask);
 num_to_run = length(runs_to_run);
+disp(['Initiating Monte Carlo RKF45: ', num2str(num_to_run), ' runs to compute (', num2str(sum(completed_mask)), ' already completed).']);
+
 batch_alt_var = alt_variations(runs_to_run);
 batch_warp_mult = warp_multipliers(runs_to_run);
 batch_weather_mult = weather_multipliers(runs_to_run);
