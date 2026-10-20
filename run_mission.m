@@ -34,7 +34,7 @@ else
 end
 
 %% Run Simulation
-tol_val = 1e-8;
+tol_val = 1e-9;
 if isfield(sc, 'rkf_tolerance') && ~isempty(sc.rkf_tolerance)
     tol_val = sc.rkf_tolerance;
 end

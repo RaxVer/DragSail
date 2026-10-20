@@ -17,10 +17,12 @@ base_mass           = 3.75;            % Total satellite mass (kg) [CanX-7: 3.75
 base_area           = 4.0;             % Deployed drag sail area (m^2) [CanX-7: 4.0]
 base_material       = 'Kapton';        % Sail material: 'Kapton', 'Mylar', 'CP1', 'Teflon'
 base_attitude_mode  = 'aerostable';    % Attitude regime: 'aerostable' (CanX-7 shuttlecock) or 'tumbling'
-base_coning_deg     = 15.0;            % Oscillatory weathercock coning amplitude (deg) in aerostable mode
+base_coning_deg     = 15.0;            % Low-altitude locked weathercock coning amplitude (deg)
+high_alt_coning_deg = 63.0;            % High-altitude (>500 km) SRP/magnetic precession angle (deg)
 base_launch_date    = [2017, 5, 4];    % Sail deployment epoch [Year, Month, Day] [CanX-7: May 4, 2017]
-base_solar_forecast = 'Low';           % Solar Cycle 25/26 profile: 'Low', 'Nominal', 'High'
-rkf_tolerance       = 1e-8;            % RKF45 integration tolerance (1e-8 = ~80s step, zero numerical drift)
+max_duration_years  = 25.0;            % Maximum simulation duration window (years) before cutoff
+base_solar_forecast = 'Nominal';       % Solar database profile for selected epoch: 'Low', 'Nominal', 'High'
+rkf_tolerance       = 1e-9;            % RKF45 integration tolerance (1e-9 = ~50s step, eliminates numerical energy drift)
 
 %% 2. ORBITAL PARAMETERS (r, v)
 Re = 6378.1363;
@@ -36,7 +38,7 @@ v0 = [0; v_mag * cos(inc); v_mag * sin(inc)];
 duration_days = inf; % Run until re-entry at 100 km
 
 if isinf(duration_days)
-    tf = 25 * 365.25 * 86400; % Hard cap at 25 years (seconds)
+    tf = max_duration_years * 365.25 * 86400; % Hard cap in seconds
 else
     tf = duration_days * 86400;
 end
@@ -69,6 +71,7 @@ sc.inertia = diag([I_xx, I_yy, I_zz]);
 
 sc.attitude_mode = base_attitude_mode;
 sc.coning_angle_deg = base_coning_deg;
+sc.high_alt_coning_deg = high_alt_coning_deg;
 sc.sail.is_deployed = true;    
 sc.sail.area = base_area;
 sc.sail.position = 'back';

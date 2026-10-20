@@ -17,10 +17,12 @@ base_mass           = 3.75;            % Total satellite mass (kg) [CanX-7: 3.75
 base_area           = 4.0;             % Deployed drag sail area (m^2) [CanX-7: 4.0]
 base_material       = 'Kapton';        % Sail material: 'Kapton', 'Mylar', 'CP1', 'Teflon'
 base_attitude_mode  = 'aerostable';    % Attitude regime: 'aerostable' (CanX-7 shuttlecock) or 'tumbling'
-base_coning_deg     = 15.0;            % Oscillatory weathercock coning amplitude (deg) in aerostable mode
+base_coning_deg     = 15.0;            % Low-altitude locked weathercock coning amplitude (deg)
+high_alt_coning_deg = 63.0;            % High-altitude (>500 km) SRP/magnetic precession angle (deg)
 base_launch_date    = [2017, 5, 4];    % Sail deployment epoch [Year, Month, Day] [CanX-7: May 4, 2017]
-base_solar_forecast = 'Low';           % Solar Cycle 25/26 profile: 'Low', 'Nominal', 'High'
-rkf_tolerance       = 1e-8;            % RKF45 integration tolerance (1e-8 = ~80s step, zero numerical drift)
+max_duration_years  = 25.0;            % Maximum simulation duration window (years) before cutoff
+base_solar_forecast = 'Nominal';       % Solar database profile for selected epoch: 'Low', 'Nominal', 'High'
+rkf_tolerance       = 1e-9;            % RKF45 integration tolerance (1e-9 = ~50s step, eliminates numerical energy drift)
 
 % Monte Carlo 1-Sigma Uncertainty Dispersions
 sigma_altitude_km   = 5.0;             % +/- 5.0 km (1-sigma initial altitude dispersion)
@@ -60,8 +62,8 @@ all_alt = cell(N_runs, 1);
 all_area = cell(N_runs, 1);
 
 % Check for any previously completed run checkpoints matching this exact configuration
-config_sig = sprintf('%s_%s_%s_cone%g_%dkm_%gkg_%gm2_tol%.0e', ...
-    base_satellite, base_material, lower(base_attitude_mode), base_coning_deg, ...
+config_sig = sprintf('%s_%s_%s_cone%g_hcone%g_%dkm_%gkg_%gm2_tol%.0e', ...
+    base_satellite, base_material, lower(base_attitude_mode), base_coning_deg, high_alt_coning_deg, ...
     round(base_altitude), base_mass, base_area, rkf_tolerance);
 completed_mask = false(N_runs, 1);
 
@@ -111,7 +113,7 @@ parfor idx = 1:num_to_run
             base_altitude, base_satellite, base_mass, base_area, base_material, ...
             base_launch_date, alt_var, warp_mult, weather_mult, run_id, ...
             base_inclination, base_attitude_mode, base_coning_deg, ...
-            base_solar_forecast, rkf_tolerance);
+            base_solar_forecast, rkf_tolerance, high_alt_coning_deg, max_duration_years);
         
         batch_deorbit_times(idx) = d_time;
         batch_all_t{idx} = t_down;

@@ -144,8 +144,14 @@ else
             
             K_warp = 2e6; % Calibrated structural factor for 4m^2 unsupported membrane
             warp_reduction_factor = max(0.75, 1.0 - K_warp * (P_dyn / E));
+
+            % Segmented 4-panel shuttlecock dihedral & stowage fold crease factor
+            dihedral_factor = 0.90;
+            if isfield(sc.sail, 'dihedral_factor') && ~isempty(sc.sail.dihedral_factor)
+                dihedral_factor = sc.sail.dihedral_factor;
+            end
             
-            sail_area = nominal_sail_area * warp_reduction_factor;
+            sail_area = nominal_sail_area * warp_reduction_factor * dihedral_factor;
             
             Cd_sail = Cd_x; % Sail normal is aligned with X in Body frame
             A_Cd_body = A_Cd_body + sail_area * cos_alpha_x * Cd_sail;

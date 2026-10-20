@@ -53,21 +53,45 @@ elseif is_aerostable
     R_vvlh2eci = [x_vvlh(:), y_vvlh(:), z_vvlh(:)];
 
     % Realistic oscillatory weathercock coning around the velocity vector
-    % Driven by orbital phase angle u_orb (argument of latitude):
-    %   - Pitch oscillates at 2*u_orb (twice-per-orbit gravity-gradient / magnetic libration)
-    %   - Yaw oscillates at 1*u_orb (once-per-orbit diurnal cross-wind / SRP libration)
-    %   - Roll oscillates gently at 0.5x amplitude
-    u_orb = atan2(r(3) / r_mag, v(3) / v_mag);
+    % with altitude-dependent Aerodynamic vs. SRP/Magnetic Lock-In Transition:
+    %   - At high altitudes (>500 km), Solar Radiation Pressure (P_SRP ~ 4.56e-6 Pa)
+    %     and residual magnetic dipole torques exceed aerodynamic dynamic pressure
+    %     (P_dyn = 0.5 * rho * v^2 ~ 5e-7 Pa), causing large-angle precession
+    %     (CanX-7 observed A_eff ~ 1.85-2.0 m^2, BC ~ 0.88 kg/m^2).
+    %   - Below ~480 km, P_dyn >> P_SRP and aerodynamic restoring torque locks
+    %     the sail into tight weathercock coning (base_coning_deg, default 15 deg).
+    Re = 6378.1363;
+    alt_km = max(100.0, r_mag - Re);
 
-    cone_deg = 15.0; % Default CanX-7 aerostable coning amplitude (deg)
+    % Analytical scale-height dynamic pressure vs. SRP/magnetic disturbance pressure
+    rho_scale = 1.8e-14 * exp(-(alt_km - 689.0) / 62.0);
+    v_mag_m = v_mag * 1000.0;
+    P_dyn_est = 0.5 * rho_scale * (v_mag_m * v_mag_m);
+    P_dist_srp = 8.5e-6; % Combined SRP (4.56e-6 Pa) + residual magnetic dipole disturbance pressure (Pa)
+
+    cone_min_deg = 15.0; % Low-altitude locked aerostable coning angle (deg)
     if isfield(sc, 'coning_angle_deg') && ~isempty(sc.coning_angle_deg)
-        cone_deg = sc.coning_angle_deg;
+        cone_min_deg = sc.coning_angle_deg;
     end
-    cone_rad = cone_deg * (pi / 180.0);
+    cone_high_deg = 63.0; % High-altitude SRP/magnetic-dominated precession angle (deg)
+    if isfield(sc, 'high_alt_coning_deg') && ~isempty(sc.high_alt_coning_deg)
+        cone_high_deg = sc.high_alt_coning_deg;
+    end
 
-    roll  = 0.5 * cone_rad * sin(u_orb);
-    pitch = cone_rad * sin(2.0 * u_orb);
-    yaw   = cone_rad * cos(u_orb);
+    % Smooth physical transition governed by P_dyn / P_dist_srp
+    lock_ratio = (P_dyn_est / P_dist_srp)^0.85;
+    eff_cone_deg = cone_min_deg + (cone_high_deg - cone_min_deg) / (1.0 + lock_ratio);
+    cone_rad = eff_cone_deg * (pi / 180.0);
+
+    % Orbital phase angle u_orb (argument of latitude) drives oscillatory nutation
+    u_orb = atan2(r(3) / r_mag, v(3) / v_mag);
+    theta_nut = cone_rad * (1.0 + 0.12 * sin(2.0 * u_orb));
+
+    % Direct 3D weathercock cone around velocity vector X_vvlh so that the
+    % sail normal traces an exact 3D cone of half-angle theta_nut around X_vvlh:
+    roll  = 0.25 * cone_rad * sin(u_orb);
+    pitch = asin(-sin(theta_nut) * sin(u_orb));
+    yaw   = atan2(sin(theta_nut) * cos(u_orb), cos(theta_nut));
 
     if isfield(sc, 'attitude') && isfield(sc.attitude, 'roll')
         roll  = roll  + deg2rad(sc.attitude.roll);

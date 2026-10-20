@@ -9,33 +9,33 @@ end_jd = juliandate(datetime(2045,1,1)); % Extended to 2045
 jd = (start_jd:1:end_jd)';
 years = 2000 + (jd - juliandate(datetime(2000,1,1))) / 365.25;
 
-F107_base = 70;
+F107_base = 68.0; % Deep Solar Cycle 24/25 minimum floor (NOAA Penticton 2018-2020)
 
 % [Peak Year, Amplitude, Width Factor]
 cycles_historical = [
-    1989.5, 140, 1.2; % Cycle 22
-    2001.0, 110, 1.0; % Cycle 23
-    2014.0, 70,  0.8; % Cycle 24
+    1989.5, 140, 1.2;  % Cycle 22
+    2001.0, 110, 1.0;  % Cycle 23
+    2014.2, 68,  0.72; % Cycle 24 (compact decline into 2017-2020 deep minimum)
 ];
 
-% Cycle 25 (Ongoing) and Cycle 26 (Forecast) - Nominal
+% Cycle 25 (Observed 2021-2025 ramp-up) and Cycle 26 (Forecast) - Nominal / Historical
 cycles_nominal = [
     cycles_historical;
-    2025.0, 95, 1.1;  % Cycle 25
-    2036.0, 100, 1.0; % Cycle 26
+    2024.8, 92,  0.92; % Cycle 25 (ramping up in late 2021 - early 2022)
+    2036.0, 100, 1.0;  % Cycle 26
 ];
 
-% Low (5th Percentile)
+% Low (5th Percentile / Quiet Solar Cycle)
 cycles_low = [
     cycles_historical;
-    2025.0, 80, 1.0;
-    2036.0, 60, 0.8;
+    2025.0, 78,  0.88;
+    2036.0, 60,  0.8;
 ];
 
-% High (95th Percentile)
+% High (95th Percentile / Active Solar Cycle)
 cycles_high = [
     cycles_historical;
-    2024.5, 130, 1.2;
+    2024.5, 125, 1.1;
     2035.5, 150, 1.3;
 ];
 

@@ -2,7 +2,7 @@ function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_paralle
     base_alt, base_satellite, base_mass, base_area, base_material, ...
     base_launch_date, alt_variation, warp_multiplier, weather_multiplier, run_id, ...
     base_inclination, base_attitude_mode, base_coning_deg, ...
-    base_solar_forecast, rkf_tolerance)
+    base_solar_forecast, rkf_tolerance, high_alt_coning_deg, max_duration_years)
 % =========================================================================
 % PARALLEL MISSION RUNNER FOR MONTE CARLO
 % =========================================================================
@@ -15,8 +15,10 @@ function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_paralle
 if nargin < 11 || isempty(base_inclination),    base_inclination = 98.2; end
 if nargin < 12 || isempty(base_attitude_mode),  base_attitude_mode = 'aerostable'; end
 if nargin < 13 || isempty(base_coning_deg),     base_coning_deg = 15.0; end
-if nargin < 14 || isempty(base_solar_forecast), base_solar_forecast = 'Low'; end
-if nargin < 15 || isempty(rkf_tolerance),       rkf_tolerance = 1e-8; end
+if nargin < 14 || isempty(base_solar_forecast), base_solar_forecast = 'Nominal'; end
+if nargin < 15 || isempty(rkf_tolerance),       rkf_tolerance = 1e-9; end
+if nargin < 16 || isempty(high_alt_coning_deg), high_alt_coning_deg = 63.0; end
+if nargin < 17 || isempty(max_duration_years),  max_duration_years = 25.0; end
 
 %% 2. ORBITAL PARAMETERS (r, v)
 % Force background workers to resolve all paths independently
@@ -33,7 +35,7 @@ inc = base_inclination * (pi / 180);
 v0 = [0; v_mag * cos(inc); v_mag * sin(inc)];
 
 %% 3. SIMULATION DURATION & SOLAR CYCLE FORECAST
-tf = 25 * 365.25 * 86400; % Hard cap at 25 years (seconds)
+tf = max_duration_years * 365.25 * 86400; % Hard cap in seconds (default 25 years)
 
 start_date = juliandate(datetime(base_launch_date(1), base_launch_date(2), base_launch_date(3), 'TimeZone', 'UTC')); 
 global SolarForecast;
@@ -62,6 +64,7 @@ sc.inertia = diag([I_xx, I_yy, I_zz]);
 
 sc.attitude_mode = base_attitude_mode;
 sc.coning_angle_deg = base_coning_deg;
+sc.high_alt_coning_deg = high_alt_coning_deg;
 sc.sail.is_deployed = true;    
 sc.sail.area = base_area;
 sc.sail.position = 'back';
@@ -128,8 +131,8 @@ t_down = t_down / (365.25 * 86400);
 
 %% 8. ATOMIC SAVE OF COMPLETED RUN & CHECKPOINT CLEANUP
 if nargin >= 10 && ~isempty(run_id)
-    config_sig = sprintf('%s_%s_%s_cone%g_%dkm_%gkg_%gm2_tol%.0e', ...
-        base_satellite, base_material, lower(base_attitude_mode), base_coning_deg, ...
+    config_sig = sprintf('%s_%s_%s_cone%g_hcone%g_%dkm_%gkg_%gm2_tol%.0e', ...
+        base_satellite, base_material, lower(base_attitude_mode), base_coning_deg, high_alt_coning_deg, ...
         round(base_alt), base_mass, base_area, rkf_tolerance);
     done_temp = sprintf('MC_Run_%d_done_temp.mat', run_id);
     done_file = sprintf('MC_Run_%d_done.mat', run_id);
