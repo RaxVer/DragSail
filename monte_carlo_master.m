@@ -9,7 +9,7 @@ clc; clear; close all;
 addpath(genpath(pwd)); % Adds all subdirectories to the path for parallel workers
 
 %% 1. BASELINE CONFIGURATION (UTIAS CanX-7 Flight Benchmark Boilerplate)
-% Modify any of these parameters to test different satellites, materials, or orbits
+% Every parameter below is directly wired into the physics engine and overrides defaults
 base_altitude       = 689;             % Baseline initial deployment altitude (km)
 base_inclination    = 98.2;            % Orbital inclination (deg) [CanX-7 SSO: 98.2]
 base_satellite      = '3U';            % Form factor: '1U', '3U', '6U', '12U'
@@ -17,7 +17,7 @@ base_mass           = 3.75;            % Total satellite mass (kg) [CanX-7: 3.75
 base_area           = 4.0;             % Deployed drag sail area (m^2) [CanX-7: 4.0]
 base_material       = 'Kapton';        % Sail material: 'Kapton', 'Mylar', 'CP1', 'Teflon'
 base_attitude_mode  = 'aerostable';    % Attitude regime: 'aerostable' (CanX-7 shuttlecock) or 'tumbling'
-base_sail_position  = 'back';          % Sail mount offset: 'back' (-0.17m), 'middle' (0m), 'front' (+0.17m)
+base_coning_deg     = 15.0;            % Oscillatory weathercock coning amplitude (deg) in aerostable mode
 base_launch_date    = [2017, 5, 4];    % Sail deployment epoch [Year, Month, Day] [CanX-7: May 4, 2017]
 base_solar_forecast = 'Low';           % Solar Cycle 25/26 profile: 'Low', 'Nominal', 'High'
 rkf_tolerance       = 1e-8;            % RKF45 integration tolerance (1e-8 = ~80s step, zero numerical drift)
@@ -60,8 +60,8 @@ all_alt = cell(N_runs, 1);
 all_area = cell(N_runs, 1);
 
 % Check for any previously completed run checkpoints matching this exact configuration
-config_sig = sprintf('%s_%s_%s_%dkm_%gkg_%gm2_tol%.0e', ...
-    base_satellite, base_material, lower(base_attitude_mode), ...
+config_sig = sprintf('%s_%s_%s_cone%g_%dkm_%gkg_%gm2_tol%.0e', ...
+    base_satellite, base_material, lower(base_attitude_mode), base_coning_deg, ...
     round(base_altitude), base_mass, base_area, rkf_tolerance);
 completed_mask = false(N_runs, 1);
 
@@ -110,7 +110,7 @@ parfor idx = 1:num_to_run
         [d_time, t_down, alt_down, area_down] = run_mission_parallel( ...
             base_altitude, base_satellite, base_mass, base_area, base_material, ...
             base_launch_date, alt_var, warp_mult, weather_mult, run_id, ...
-            base_inclination, base_attitude_mode, base_sail_position, ...
+            base_inclination, base_attitude_mode, base_coning_deg, ...
             base_solar_forecast, rkf_tolerance);
         
         batch_deorbit_times(idx) = d_time;

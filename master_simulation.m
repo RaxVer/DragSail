@@ -9,7 +9,7 @@ addpath(genpath(pwd));
 clc;
 
 %% 1. BASELINE CONFIGURATION (UTIAS CanX-7 Flight Benchmark Boilerplate)
-% Modify any of these parameters to test different satellites, materials, or orbits
+% Every parameter below is directly wired into the physics engine and overrides defaults
 base_altitude       = 689;             % Initial deployment altitude (km)
 base_inclination    = 98.2;            % Orbital inclination (deg) [CanX-7 SSO: 98.2]
 base_satellite      = '3U';            % Form factor: '1U', '3U', '6U', '12U'
@@ -17,7 +17,7 @@ base_mass           = 3.75;            % Total satellite mass (kg) [CanX-7: 3.75
 base_area           = 4.0;             % Deployed drag sail area (m^2) [CanX-7: 4.0]
 base_material       = 'Kapton';        % Sail material: 'Kapton', 'Mylar', 'CP1', 'Teflon'
 base_attitude_mode  = 'aerostable';    % Attitude regime: 'aerostable' (CanX-7 shuttlecock) or 'tumbling'
-base_sail_position  = 'back';          % Sail mount offset: 'back' (-0.17m), 'middle' (0m), 'front' (+0.17m)
+base_coning_deg     = 15.0;            % Oscillatory weathercock coning amplitude (deg) in aerostable mode
 base_launch_date    = [2017, 5, 4];    % Sail deployment epoch [Year, Month, Day] [CanX-7: May 4, 2017]
 base_solar_forecast = 'Low';           % Solar Cycle 25/26 profile: 'Low', 'Nominal', 'High'
 rkf_tolerance       = 1e-8;            % RKF45 integration tolerance (1e-8 = ~80s step, zero numerical drift)
@@ -68,9 +68,10 @@ I_zz = (1/12) * sc.mass * (sc.body.length^2 + sc.body.width^2);
 sc.inertia = diag([I_xx, I_yy, I_zz]);
 
 sc.attitude_mode = base_attitude_mode;
+sc.coning_angle_deg = base_coning_deg;
 sc.sail.is_deployed = true;    
 sc.sail.area = base_area;
-sc.sail.position = base_sail_position;
+sc.sail.position = 'back';
 sc.rkf_tolerance = rkf_tolerance; 
 
 switch lower(base_material)

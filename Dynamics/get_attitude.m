@@ -35,11 +35,13 @@ if length(state) >= 10 && ~is_aerostable
         2*(q1*q3 - q0*q2),   2*(q2*q3 + q0*q1),   1 - 2*(q1^2 + q2^2)
     ];
 elseif is_aerostable
-    % Aerostable / VVLH Mode:
+    % Aerostable / VVLH Mode with Oscillatory Weathercock Coning:
     % X-axis: Along the velocity vector
     % Y-axis: Normal to the orbital plane (r x v)
     % Z-axis: Completes the right-hand triad (X x Y)
-    x_vvlh = v / norm(v);
+    r_mag = sqrt(r(1)^2 + r(2)^2 + r(3)^2);
+    v_mag = sqrt(v(1)^2 + v(2)^2 + v(3)^2);
+    x_vvlh = v / v_mag;
     h_vec = [r(2)*v(3) - r(3)*v(2);
              r(3)*v(1) - r(1)*v(3);
              r(1)*v(2) - r(2)*v(1)];
@@ -50,19 +52,40 @@ elseif is_aerostable
 
     R_vvlh2eci = [x_vvlh(:), y_vvlh(:), z_vvlh(:)];
 
-    if isfield(sc, 'attitude') && isfield(sc.attitude, 'roll')
-        roll  = deg2rad(sc.attitude.roll);
-        pitch = deg2rad(sc.attitude.pitch);
-        yaw   = deg2rad(sc.attitude.yaw);
+    % Realistic oscillatory weathercock coning around the velocity vector
+    % Driven by orbital phase angle u_orb (argument of latitude):
+    %   - Pitch oscillates at 2*u_orb (twice-per-orbit gravity-gradient / magnetic libration)
+    %   - Yaw oscillates at 1*u_orb (once-per-orbit diurnal cross-wind / SRP libration)
+    %   - Roll oscillates gently at 0.5x amplitude
+    u_orb = atan2(r(3) / r_mag, v(3) / v_mag);
 
-        Rx = [1, 0, 0; 0, cos(roll), -sin(roll); 0, sin(roll), cos(roll)];
-        Ry = [cos(pitch), 0, sin(pitch); 0, 1, 0; -sin(pitch), 0, cos(pitch)];
-        Rz = [cos(yaw), -sin(yaw), 0; sin(yaw), cos(yaw), 0; 0, 0, 1];
-        R_body2vvlh = Rz * Ry * Rx;
-        R_body2eci = R_vvlh2eci * R_body2vvlh;
-    else
-        R_body2eci = R_vvlh2eci;
+    cone_deg = 15.0; % Default CanX-7 aerostable coning amplitude (deg)
+    if isfield(sc, 'coning_angle_deg') && ~isempty(sc.coning_angle_deg)
+        cone_deg = sc.coning_angle_deg;
     end
+    cone_rad = cone_deg * (pi / 180.0);
+
+    roll  = 0.5 * cone_rad * sin(u_orb);
+    pitch = cone_rad * sin(2.0 * u_orb);
+    yaw   = cone_rad * cos(u_orb);
+
+    if isfield(sc, 'attitude') && isfield(sc.attitude, 'roll')
+        roll  = roll  + deg2rad(sc.attitude.roll);
+        pitch = pitch + deg2rad(sc.attitude.pitch);
+        yaw   = yaw   + deg2rad(sc.attitude.yaw);
+    end
+
+    cr = cos(roll);  sr = sin(roll);
+    cp = cos(pitch); sp = sin(pitch);
+    cy = cos(yaw);   sy = sin(yaw);
+
+    % Fast inline R_body2vvlh = Rz(yaw) * Ry(pitch) * Rx(roll)
+    R_body2vvlh = [
+        cy*cp,  cy*sp*sr - sy*cr,  cy*sp*cr + sy*sr;
+        sy*cp,  sy*sp*sr + cy*cr,  sy*sp*cr - cy*sr;
+        -sp,    cp*sr,             cp*cr
+    ];
+    R_body2eci = R_vvlh2eci * R_body2vvlh;
 else
     R_body2eci = eye(3);
 end
