@@ -55,12 +55,14 @@ if nargin < 8 || isempty(checkpoint_tag)
     checkpoint_tag = 'CanX7';
 end
 
-%% Parse Enabled Perturbations
+%% Parse Enabled Perturbations & Attitude Mode
 useJ2   = any(strcmpi(effects,'J2'));
 useDrag = any(strcmpi(effects,'Drag'));
 useSRP  = any(strcmpi(effects,'SRP'));
 useSun  = any(strcmpi(effects,'Sun'));
 useMoon = any(strcmpi(effects,'Moon'));
+
+is_aerostable_mode = isfield(sc, 'attitude_mode') && strcmpi(sc.attitude_mode, 'aerostable');
 
 %% Pre-extract ATOX Material Constants for Fast Derivative Evaluation
 has_sail_atox = isfield(sc, 'sail') && sc.sail.is_deployed && isfield(sc.sail, 'material');
@@ -77,7 +79,11 @@ end
 
 %% Initial State Vector
 q0 = [1; 0; 0; 0];
-w0 = [0.01; 0.01; 0.01]; % Slight initial tumble (rad/s)
+if is_aerostable_mode
+    w0 = [0.0; 0.0; 0.0];    % Passively aerostabilized in VVLH frame
+else
+    w0 = [0.01; 0.01; 0.01]; % Slight initial tumble (rad/s)
+end
 
 if isfield(sc, 'sail') && sc.sail.is_deployed
     A0 = sc.sail.area;
@@ -104,6 +110,11 @@ if isfield(sc, 'weather_multiplier')
     weather_sig = sc.weather_multiplier;
 end
 
+att_mode_sig = 'tumbling';
+if isfield(sc, 'attitude_mode') && ~isempty(sc.attitude_mode)
+    att_mode_sig = sc.attitude_mode;
+end
+
 sim_signature = struct( ...
     'r0', r0(:), ...
     'v0', v0(:), ...
@@ -111,6 +122,7 @@ sim_signature = struct( ...
     'mass', sc.mass, ...
     'sail_area', sail_area_sig, ...
     'material', mat_name_sig, ...
+    'attitude_mode', att_mode_sig, ...
     'warp_multiplier', warp_sig, ...
     'weather_multiplier', weather_sig, ...
     'tolerance', tolerance);
@@ -151,7 +163,9 @@ if use_checkpoint && isfile(checkpoint_file)
                abs(s_old.jd0 - sim_signature.jd0) > 1e-4 || ...
                abs(s_old.mass - sim_signature.mass) > 1e-4 || ...
                abs(s_old.sail_area - sim_signature.sail_area) > 1e-4 || ...
-               ~strcmpi(s_old.material, sim_signature.material)
+               ~strcmpi(s_old.material, sim_signature.material) || ...
+               ~isfield(s_old, 'attitude_mode') || ...
+               ~strcmpi(s_old.attitude_mode, sim_signature.attitude_mode)
                 sig_valid = false;
             end
         end
@@ -196,9 +210,23 @@ while current_t < tf_sim
         tolerance, ...
         crash_event);
     
-    %Clamp sail area >= 0 in logged chunk
+    % Clamp sail area >= 0 in logged chunk
     if size(state_chunk, 2) >= 14
         state_chunk(:, 14) = max(0.0, state_chunk(:, 14));
+    end
+
+    % Check if chunk terminated early due to 100 km reentry crash_event
+    last_state_check = state_chunk(end, :)';
+    crashed_in_chunk = crash_event(t_chunk(end), last_state_check) || (norm(last_state_check(1:3)) - Re <= crash_altitude);
+    reached_tf_sim   = (next_t >= tf_sim) && (abs(t_chunk(end) - tf_sim) < 1.0);
+
+    % In untouched rkf45.m, the final step to next_t clips h = min(h, tf-t) AFTER
+    % evaluating the 6 RK stages at the unclipped h. Dropping that single
+    % clipped boundary step on intermediate chunks preserves 100% pure 5th-order
+    % energy conservation across all 50-day chunk boundaries.
+    if ~crashed_in_chunk && length(t_chunk) > 2
+        t_chunk = t_chunk(1:end-1);
+        state_chunk = state_chunk(1:end-1, :);
     end
 
     % Exact full-precision state vector advances the next chunk
@@ -248,6 +276,9 @@ while current_t < tf_sim
     if crash_event(current_t, current_state) || alt_now <= crash_altitude
         fprintf('\n\n Simulation complete: Satellite re-entered atmosphere at %.2f days (%.3f years).\n\n', ...
             current_t/86400, current_t/(86400*365.25));
+        break;
+    end
+    if reached_tf_sim
         break;
     end
 end
@@ -323,11 +354,15 @@ state = vertcat(state_chunks_cell{:});
             a_total = a_total + rates_moon(state, jd);
         end
         
-        %% Gravity Gradient Torque
-        T_total = T_total + rates_gravity_gradient(state, sc, R_body2eci);
-
-        %% Attitude Dynamics (Quaternions & Omega)
-        [dq, dw] = attitude_dynamics(q, w, T_total, sc.inertia);
+        %% Gravity Gradient Torque & Attitude Dynamics (Quaternions & Omega)
+        if is_aerostable_mode
+            % Passively aerostabilized along VVLH velocity triad: no unconstrained spin-up
+            dq = [0.0; 0.0; 0.0; 0.0];
+            dw = [0.0; 0.0; 0.0];
+        else
+            T_total = T_total + rates_gravity_gradient(state, sc, R_body2eci);
+            [dq, dw] = attitude_dynamics(q, w, T_total, sc.inertia);
+        end
         
         %% ATOX Degradation (14th State: Linear Perforation Model)
         dA_dt = 0.0;

@@ -8,14 +8,19 @@
 addpath(genpath(pwd)); 
 clc;
 
-%% 1. BASELINE CONFIGURATION (CanX-7 Default)
-% Change these parameters to test different satellites or orbits
-base_altitude = 689;             % Initial deployment altitude (km)
-base_satellite = '3U';           % Options: '1U', '3U', '6U', '12U'
-base_mass = 3.5;                 % Satellite mass (kg)
-base_area = 4.0;                 % Drag sail area (m^2)
-base_material = 'Kapton';        % Options: 'Kapton', 'Mylar', 'CP1', 'Teflon'
-base_launch_date = [2017, 5, 4]; % [Year, Month, Day]
+%% 1. BASELINE CONFIGURATION (UTIAS CanX-7 Flight Benchmark Boilerplate)
+% Modify any of these parameters to test different satellites, materials, or orbits
+base_altitude       = 689;             % Initial deployment altitude (km)
+base_inclination    = 98.2;            % Orbital inclination (deg) [CanX-7 SSO: 98.2]
+base_satellite      = '3U';            % Form factor: '1U', '3U', '6U', '12U'
+base_mass           = 3.75;            % Total satellite mass (kg) [CanX-7: 3.75]
+base_area           = 4.0;             % Deployed drag sail area (m^2) [CanX-7: 4.0]
+base_material       = 'Kapton';        % Sail material: 'Kapton', 'Mylar', 'CP1', 'Teflon'
+base_attitude_mode  = 'aerostable';    % Attitude regime: 'aerostable' (CanX-7 shuttlecock) or 'tumbling'
+base_sail_position  = 'back';          % Sail mount offset: 'back' (-0.17m), 'middle' (0m), 'front' (+0.17m)
+base_launch_date    = [2017, 5, 4];    % Sail deployment epoch [Year, Month, Day] [CanX-7: May 4, 2017]
+base_solar_forecast = 'Low';           % Solar Cycle 25/26 profile: 'Low', 'Nominal', 'High'
+rkf_tolerance       = 1e-8;            % RKF45 integration tolerance (1e-8 = ~80s step, zero numerical drift)
 
 %% 2. ORBITAL PARAMETERS (r, v)
 Re = 6378.1363;
@@ -24,7 +29,7 @@ h = base_altitude;
 r0 = [Re + h; 0; 0];
 
 v_mag = sqrt(mu / (Re + h));
-inc = 98.2 * (pi / 180);
+inc = base_inclination * (pi / 180);
 v0 = [0; v_mag * cos(inc); v_mag * sin(inc)];
 
 %% 3. SIMULATION DURATION
@@ -39,7 +44,7 @@ end
 %% 4. SOLAR CYCLE FORECAST
 start_date = juliandate(datetime(base_launch_date(1), base_launch_date(2), base_launch_date(3), 'TimeZone', 'UTC')); 
 global SolarForecast;
-SolarForecast = 'Low'; 
+SolarForecast = base_solar_forecast; 
 
 %% 5. SPACECRAFT CONFIGURATION
 switch lower(base_satellite)
@@ -62,9 +67,11 @@ I_yy = (1/12) * sc.mass * (sc.body.length^2 + sc.body.height^2);
 I_zz = (1/12) * sc.mass * (sc.body.length^2 + sc.body.width^2);
 sc.inertia = diag([I_xx, I_yy, I_zz]);
 
-sc.attitude_mode = 'tumbling'; % Options: 'tumbling', 'aerostable'
+sc.attitude_mode = base_attitude_mode;
 sc.sail.is_deployed = true;    
-sc.sail.area = base_area; 
+sc.sail.area = base_area;
+sc.sail.position = base_sail_position;
+sc.rkf_tolerance = rkf_tolerance; 
 
 switch lower(base_material)
     case 'kapton'

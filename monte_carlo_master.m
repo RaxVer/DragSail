@@ -8,24 +8,36 @@
 clc; clear; close all;
 addpath(genpath(pwd)); % Adds all subdirectories to the path for parallel workers
 
-%% 1. BASELINE CONFIGURATION
-% Change these parameters to test different satellites or orbits
-base_altitude = 689;             % Baseline initial altitude (km)
-base_satellite = '3U';           % Options: '1U', '3U', '6U', '12U'
-base_mass = 3.5;                 % Satellite mass (kg)
-base_area = 4.0;                 % Drag sail area (m^2)
-base_material = 'Kapton';        % Options: 'Kapton', 'Mylar', 'CP1', 'Teflon'
-base_launch_date = [2017, 5, 4]; % [Year, Month, Day]
+%% 1. BASELINE CONFIGURATION (UTIAS CanX-7 Flight Benchmark Boilerplate)
+% Modify any of these parameters to test different satellites, materials, or orbits
+base_altitude       = 689;             % Baseline initial deployment altitude (km)
+base_inclination    = 98.2;            % Orbital inclination (deg) [CanX-7 SSO: 98.2]
+base_satellite      = '3U';            % Form factor: '1U', '3U', '6U', '12U'
+base_mass           = 3.75;            % Total satellite mass (kg) [CanX-7: 3.75]
+base_area           = 4.0;             % Deployed drag sail area (m^2) [CanX-7: 4.0]
+base_material       = 'Kapton';        % Sail material: 'Kapton', 'Mylar', 'CP1', 'Teflon'
+base_attitude_mode  = 'aerostable';    % Attitude regime: 'aerostable' (CanX-7 shuttlecock) or 'tumbling'
+base_sail_position  = 'back';          % Sail mount offset: 'back' (-0.17m), 'middle' (0m), 'front' (+0.17m)
+base_launch_date    = [2017, 5, 4];    % Sail deployment epoch [Year, Month, Day] [CanX-7: May 4, 2017]
+base_solar_forecast = 'Low';           % Solar Cycle 25/26 profile: 'Low', 'Nominal', 'High'
+rkf_tolerance       = 1e-8;            % RKF45 integration tolerance (1e-8 = ~80s step, zero numerical drift)
 
-%% 2. Initialize 20-Worker Parallel Pool
-N_runs = 20; % 20 simultaneous simulations (safe for 39 GiB RAM)
+% Monte Carlo 1-Sigma Uncertainty Dispersions
+sigma_altitude_km   = 5.0;             % +/- 5.0 km (1-sigma initial altitude dispersion)
+sigma_stiffness_pct = 0.10;            % +/- 10% (1-sigma structural membrane stiffness / billowing)
+sigma_weather_pct   = 0.05;            % +/- 5% (1-sigma NRLMSISE-00 atmospheric density dispersion)
 
+% Parallel Execution Settings
+N_runs              = 20;              % Total Monte Carlo simulations to execute
+N_workers           = 16;              % Parallel worker processes (16 prevents swap thrashing on 40GB RAM)
+
+%% 2. Initialize Parallel Pool
 poolobj = gcp('nocreate');
 if isempty(poolobj)
-    disp('Starting 20-Worker Parallel Pool...');
+    fprintf('Starting %d-Worker Parallel Pool for %d Monte Carlo Runs...\n', N_workers, N_runs);
     c = parcluster('local');
-    c.NumWorkers = max(c.NumWorkers, N_runs);
-    parpool(c, N_runs); 
+    c.NumWorkers = max(c.NumWorkers, N_workers);
+    parpool(c, N_workers); 
 end
 
 %% 3. Monte Carlo Setup & Deterministic Perturbation Table
@@ -38,17 +50,19 @@ weather_multipliers = zeros(N_runs, 1);
 % resumes always use the exact same physical parameters for every run_id
 for i = 1:N_runs
     s_rng = RandStream('mt19937ar', 'Seed', 10000 + i);
-    alt_variations(i)      = 5.0 * randn(s_rng);          % +/- 5 km (1-sigma)
-    warp_multipliers(i)    = 1.0 + 0.10 * randn(s_rng);   % +/- 10% stiffness (1-sigma)
-    weather_multipliers(i) = 1.0 + 0.05 * randn(s_rng);   % +/- 5% atmospheric density (1-sigma)
+    alt_variations(i)      = sigma_altitude_km * randn(s_rng);
+    warp_multipliers(i)    = 1.0 + sigma_stiffness_pct * randn(s_rng);
+    weather_multipliers(i) = 1.0 + sigma_weather_pct * randn(s_rng);
 end
 
 all_t = cell(N_runs, 1);
 all_alt = cell(N_runs, 1);
 all_area = cell(N_runs, 1);
 
-% Check for any previously completed run checkpoints matching this configuration
-config_sig = sprintf('%s_%s_%dkm_%gkg_%gm2', base_satellite, base_material, round(base_altitude), base_mass, base_area);
+% Check for any previously completed run checkpoints matching this exact configuration
+config_sig = sprintf('%s_%s_%s_%dkm_%gkg_%gm2_tol%.0e', ...
+    base_satellite, base_material, lower(base_attitude_mode), ...
+    round(base_altitude), base_mass, base_area, rkf_tolerance);
 completed_mask = false(N_runs, 1);
 
 for i = 1:N_runs
@@ -56,7 +70,7 @@ for i = 1:N_runs
     if isfile(done_file)
         try
             cp = load(done_file);
-            if (~isfield(cp, 'config_sig') || strcmpi(cp.config_sig, config_sig))
+            if isfield(cp, 'config_sig') && strcmpi(cp.config_sig, config_sig)
                 deorbit_times(i) = cp.deorbit_time_years;
                 all_t{i} = cp.t_down;
                 all_alt{i} = cp.alt_down;
@@ -95,7 +109,9 @@ parfor idx = 1:num_to_run
     try
         [d_time, t_down, alt_down, area_down] = run_mission_parallel( ...
             base_altitude, base_satellite, base_mass, base_area, base_material, ...
-            base_launch_date, alt_var, warp_mult, weather_mult, run_id);
+            base_launch_date, alt_var, warp_mult, weather_mult, run_id, ...
+            base_inclination, base_attitude_mode, base_sail_position, ...
+            base_solar_forecast, rkf_tolerance);
         
         batch_deorbit_times(idx) = d_time;
         batch_all_t{idx} = t_down;

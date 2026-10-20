@@ -23,12 +23,14 @@ function [dq, dw] = attitude_dynamics(q, w, torques, inertia)
                   wy*q0 - wz*q1 + wx*q3;
                   wz*q0 + wy*q1 - wx*q2 ];
     
-    % Euler's rigid body equations: I * dw + w x (I * w) = torques
+    % Euler's rigid body equations with passive magnetic hysteresis / eddy-current damping
+    % Prevents unphysical runaway pinwheel spin-up during multi-year tumbling runs
+    c_damp = 1.5e-5; % Passive hysteresis damping coefficient (N*m*s/rad)
     Iw = inertia * w;
     w_cross_Iw = [ wy*Iw(3) - wz*Iw(2);
                    wz*Iw(1) - wx*Iw(3);
                    wx*Iw(2) - wy*Iw(1) ];
-    rhs = torques - w_cross_Iw;
+    rhs = (torques - c_damp * w) - w_cross_Iw;
 
     if inertia(1,2) == 0 && inertia(1,3) == 0 && inertia(2,3) == 0
         dw = [ rhs(1) / inertia(1,1);
