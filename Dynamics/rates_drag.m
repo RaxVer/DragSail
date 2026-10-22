@@ -1,5 +1,5 @@
 % ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-function [a_drag, T_aero] = rates_drag(state, jd, sc, R_body2eci, GMST_in)
+function [a_drag, T_aero] = rates_drag(state, jd, sc, R_body2eci, GMST_in, rho_in, T_atm_in)
 % ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 %{
     Computes the acceleration and torque due to atmospheric drag.
@@ -12,6 +12,8 @@ function [a_drag, T_aero] = rates_drag(state, jd, sc, R_body2eci, GMST_in)
     sc         : Spacecraft structure
     R_body2eci : (Optional) Precomputed 3x3 Body-to-ECI rotation matrix
     GMST_in    : (Optional) Precomputed GMST angle (rad)
+    rho_in     : (Optional) Precomputed atmospheric density (kg/m^3)
+    T_atm_in   : (Optional) Precomputed atmospheric temperature (K)
 
     Output
     ------
@@ -27,7 +29,10 @@ r = state(1:3);
 v = state(4:6);
 
 %% Atmospheric density and temperature
-if nargin >= 5 && ~isempty(GMST_in)
+if nargin >= 7 && ~isempty(rho_in) && ~isempty(T_atm_in)
+    rho = rho_in;
+    T_atm = T_atm_in;
+elseif nargin >= 5 && ~isempty(GMST_in)
     [rho, T_atm] = atmosphere(r, jd, GMST_in);
 else
     [rho, T_atm] = atmosphere(r, jd);

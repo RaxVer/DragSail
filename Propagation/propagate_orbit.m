@@ -301,7 +301,7 @@ state = vertcat(state_chunks_cell{:});
         q = state(7:10);
         w = state(11:13);
 
-        %% Precompute Shared Ephemeris & Frame Transformations Once Per Step
+        %% Precompute Shared Ephemeris, Atmosphere & Frame Transformations Once Per Step
         % 1. GMST (shared by EGM96 Spherical Harmonics & NRLMSISE-00 Atmosphere)
         if useJ2 || useDrag
             T_cent = (jd - 2451545.0) / 36525.0;
@@ -311,16 +311,24 @@ state = vertcat(state_chunks_cell{:});
             GMST = [];
         end
 
-        % 2. Body-to-ECI DCM (shared by Drag, SRP, and Gravity Gradient Torque)
-        R_body2eci = get_attitude(state, sc);
-
-        % 3. Sun Ephemeris (shared by SRP, Eclipse, and Third-Body Sun Gravity)
-        if useSRP || useSun
+        % 2. Sun Ephemeris (shared by Attitude Torque Balance, SRP, Eclipse, and Third-Body Sun)
+        if useSRP || useSun || is_aerostable_mode
             [~, ~, r_S] = solar_position(jd);
             r_S = r_S(:);
         else
             r_S = [];
         end
+
+        % 3. NRLMSISE-00 Atmospheric Density & Temperature (shared by Attitude Torque Balance & Drag)
+        if useDrag
+            [rho, T_atm] = atmosphere(r, jd, GMST);
+        else
+            rho = [];
+            T_atm = [];
+        end
+
+        % 4. Body-to-ECI DCM (First-Principles Torque Balance using live rho, r_S, jd)
+        R_body2eci = get_attitude(state, sc, rho, r_S, jd);
 
         %% High-Order Gravity (EGM96)
         if useJ2
@@ -334,7 +342,7 @@ state = vertcat(state_chunks_cell{:});
 
         %% Atmospheric Drag
         if useDrag
-            [a_drag, T_drag] = rates_drag(state, jd, sc, R_body2eci, GMST);
+            [a_drag, T_drag] = rates_drag(state, jd, sc, R_body2eci, GMST, rho, T_atm);
             a_total = a_total + a_drag;
             T_total = T_total + T_drag;
         end
