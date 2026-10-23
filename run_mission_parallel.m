@@ -2,7 +2,7 @@ function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_paralle
     base_alt, base_satellite, base_mass, base_area, base_material, ...
     base_launch_date, alt_variation, warp_multiplier, weather_multiplier, run_id, ...
     base_inclination, base_attitude_mode, base_coning_deg, ...
-    base_solar_forecast, rkf_tolerance, high_alt_coning_deg, max_duration_years)
+    base_solar_forecast, rkf_tolerance, high_alt_coning_deg, max_duration_years, base_gravity_order)
 % =========================================================================
 % PARALLEL MISSION RUNNER FOR MONTE CARLO
 % =========================================================================
@@ -19,6 +19,7 @@ if nargin < 14 || isempty(base_solar_forecast), base_solar_forecast = 'Nominal';
 if nargin < 15 || isempty(rkf_tolerance),       rkf_tolerance = 1e-9; end
 if nargin < 16 || isempty(high_alt_coning_deg), high_alt_coning_deg = 63.0; end
 if nargin < 17 || isempty(max_duration_years),  max_duration_years = 25.0; end
+if nargin < 18 || isempty(base_gravity_order),  base_gravity_order = 10; end
 
 %% 2. ORBITAL PARAMETERS (r, v)
 % Force background workers to resolve all paths independently
@@ -63,8 +64,7 @@ I_zz = (1/12) * sc.mass * (sc.body.length^2 + sc.body.width^2);
 sc.inertia = diag([I_xx, I_yy, I_zz]);
 
 sc.attitude_mode = base_attitude_mode;
-sc.coning_angle_deg = base_coning_deg;
-sc.high_alt_coning_deg = high_alt_coning_deg;
+sc.gravity_order = base_gravity_order;
 sc.sail.is_deployed = true;    
 sc.sail.area = base_area;
 sc.sail.position = 'back';
@@ -131,8 +131,8 @@ t_down = t_down / (365.25 * 86400);
 
 %% 8. ATOMIC SAVE OF COMPLETED RUN & CHECKPOINT CLEANUP
 if nargin >= 10 && ~isempty(run_id)
-    config_sig = sprintf('%s_%s_%s_fp_torque_%dkm_%gkg_%gm2_tol%.0e', ...
-        base_satellite, base_material, lower(base_attitude_mode), ...
+    config_sig = sprintf('%s_%s_%s_fp_torque_grav%d_%dkm_%gkg_%gm2_tol%.0e', ...
+        base_satellite, base_material, lower(base_attitude_mode), base_gravity_order, ...
         round(base_alt), base_mass, base_area, rkf_tolerance);
     done_temp = sprintf('MC_Run_%d_done_temp.mat', run_id);
     done_file = sprintf('MC_Run_%d_done.mat', run_id);

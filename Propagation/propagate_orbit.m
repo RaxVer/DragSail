@@ -73,8 +73,8 @@ if has_sail_atox
     else
         yield_val = 3e-24;
     end
-    % Precompute constant factor: -sc.sail.area * (1e5 * yield / 100) / thickness
-    atox_rate_coeff = -sc.sail.area * (1e3 * yield_val / sc.sail.material.thickness);
+    % Precompute constant factor: -sc.sail.area * (1e-6 * yield_cm3 / thickness_m)
+    atox_rate_coeff = -sc.sail.area * (1e-6 * yield_val / sc.sail.material.thickness);
 end
 
 %% Initial State Vector
@@ -319,12 +319,13 @@ state = vertcat(state_chunks_cell{:});
             r_S = [];
         end
 
-        % 3. NRLMSISE-00 Atmospheric Density & Temperature (shared by Attitude Torque Balance & Drag)
-        if useDrag
-            [rho, T_atm] = atmosphere(r, jd, GMST);
+        % 3. NRLMSISE-00 Atmospheric Density, Temperature & Atomic Oxygen
+        if useDrag || has_sail_atox
+            [rho, T_atm, n_O] = atmosphere(r, jd, GMST);
         else
             rho = [];
             T_atm = [];
+            n_O = 0.0;
         end
 
         % 4. Body-to-ECI DCM (First-Principles Torque Balance using live rho, r_S, jd)
@@ -332,7 +333,11 @@ state = vertcat(state_chunks_cell{:});
 
         %% High-Order Gravity (EGM96)
         if useJ2
-            a_total = rates_gravity_spherical(state, jd, GMST);
+            grav_order = 10;
+            if isfield(sc, 'gravity_order') && ~isempty(sc.gravity_order)
+                grav_order = sc.gravity_order;
+            end
+            a_total = rates_gravity_spherical(state, jd, GMST, grav_order);
         else
             a_total = rates_twobody(state, mu);
         end
@@ -372,14 +377,13 @@ state = vertcat(state_chunks_cell{:});
             [dq, dw] = attitude_dynamics(q, w, T_total, sc.inertia);
         end
         
-        %% ATOX Degradation (14th State: Linear Perforation Model)
+        %% ATOX Degradation (14th State: NRLMSISE-00 Native Atomic Oxygen)
         dA_dt = 0.0;
         if length(state) >= 14 && has_sail_atox && state(14) > 0.0
-            alt_km = norm(r) - Re;
-            atox_dens = 1e9 * exp(-(alt_km - 400.0) / 50.0);
-            v_mag = norm(v);
-            % dA/dt = -sc.sail.area * ((atox_dens * v_mag * 1e5 * yield / 100) / thickness)
-            dA_dt = atox_rate_coeff * atox_dens * v_mag;
+            v_mag_m = norm(v) * 1000.0; % m/s
+            % Flux = n_O * v_mag_m (atoms / (m^2 * s))
+            % dA/dt = -sc.sail.area * (Flux * (yield_cm3 * 1e-6) / thickness_m)
+            dA_dt = atox_rate_coeff * n_O * v_mag_m;
         end
 
         %% State Derivative

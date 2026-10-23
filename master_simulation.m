@@ -20,6 +20,7 @@ base_attitude_mode  = 'aerostable';    % Attitude regime: 'aerostable' (First-Pr
 base_launch_date    = [2017, 5, 4];    % Sail deployment epoch [Year, Month, Day] [CanX-7: May 4, 2017]
 max_duration_years  = 25.0;            % Maximum simulation duration window (years) before cutoff
 base_solar_forecast = 'Nominal';       % Solar database profile for selected epoch: 'Low', 'Nominal', 'High'
+base_gravity_order  = 10;              % EGM96 Spherical Harmonics degree & order: 2 (J2 only, fast), 4, or 10 (full 10x10)
 rkf_tolerance       = 1e-9;            % RKF45 integration tolerance (1e-9 = ~50s step, eliminates numerical energy drift)
 
 %% 2. ORBITAL PARAMETERS (r, v)
@@ -68,6 +69,7 @@ I_zz = (1/12) * sc.mass * (sc.body.length^2 + sc.body.width^2);
 sc.inertia = diag([I_xx, I_yy, I_zz]);
 
 sc.attitude_mode = base_attitude_mode;
+sc.gravity_order = base_gravity_order;
 sc.sail.is_deployed = true;    
 sc.sail.area = base_area;
 sc.sail.position = 'back';

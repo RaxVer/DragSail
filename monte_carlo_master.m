@@ -20,6 +20,7 @@ base_attitude_mode  = 'aerostable';    % Attitude regime: 'aerostable' (First-Pr
 base_launch_date    = [2017, 5, 4];    % Sail deployment epoch [Year, Month, Day] [CanX-7: May 4, 2017]
 max_duration_years  = 25.0;            % Maximum simulation duration window (years) before cutoff
 base_solar_forecast = 'Nominal';       % Solar database profile for selected epoch: 'Low', 'Nominal', 'High'
+base_gravity_order  = 10;              % EGM96 Spherical Harmonics degree & order: 2 (J2 only, fast), 4, or 10 (full 10x10)
 rkf_tolerance       = 1e-9;            % RKF45 integration tolerance (1e-9 = ~50s step, eliminates numerical energy drift)
 
 % Monte Carlo 1-Sigma Uncertainty Dispersions
@@ -60,8 +61,8 @@ all_alt = cell(N_runs, 1);
 all_area = cell(N_runs, 1);
 
 % Check for any previously completed run checkpoints matching this exact configuration
-config_sig = sprintf('%s_%s_%s_fp_torque_%dkm_%gkg_%gm2_tol%.0e', ...
-    base_satellite, base_material, lower(base_attitude_mode), ...
+config_sig = sprintf('%s_%s_%s_fp_torque_grav%d_%dkm_%gkg_%gm2_tol%.0e', ...
+    base_satellite, base_material, lower(base_attitude_mode), base_gravity_order, ...
     round(base_altitude), base_mass, base_area, rkf_tolerance);
 completed_mask = false(N_runs, 1);
 
@@ -111,7 +112,7 @@ parfor idx = 1:num_to_run
             base_altitude, base_satellite, base_mass, base_area, base_material, ...
             base_launch_date, alt_var, warp_mult, weather_mult, run_id, ...
             base_inclination, base_attitude_mode, [], ...
-            base_solar_forecast, rkf_tolerance, [], max_duration_years);
+            base_solar_forecast, rkf_tolerance, [], max_duration_years, base_gravity_order);
         
         batch_deorbit_times(idx) = d_time;
         batch_all_t{idx} = t_down;

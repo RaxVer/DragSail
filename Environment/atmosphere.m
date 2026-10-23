@@ -1,8 +1,8 @@
-function [rho, T_atm] = atmosphere(r_eci, jd, GMST_in)
+function [rho, T_atm, n_O] = atmosphere(r_eci, jd, GMST_in)
 % -------------------------------------------------------------------------
-% ATMOSPHERE calculates density using the high-fidelity NRLMSISE-00 model
-% (via MATLAB Aerospace Toolbox) with zero-overhead Julian Date & O(1)
-% Space Weather lookup table interpolation.
+% ATMOSPHERE calculates density and atomic oxygen using the high-fidelity
+% NRLMSISE-00 model (via MATLAB Aerospace Toolbox) with zero-overhead
+% Julian Date & O(1) Space Weather lookup table interpolation.
 %
 % Inputs:
 %   r_eci   : 3x1 position vector in ECI frame (km)
@@ -10,8 +10,9 @@ function [rho, T_atm] = atmosphere(r_eci, jd, GMST_in)
 %   GMST_in : (Optional) Precomputed Greenwich Mean Sidereal Time (rad)
 %
 % Outputs:
-%   rho     : Atmospheric density (kg/m^3)
+%   rho     : Total atmospheric mass density (kg/m^3)
 %   T_atm   : Local atmospheric temperature (K)
+%   n_O     : Atomic oxygen number density (atoms/m^3)
 % -------------------------------------------------------------------------
 
     %% 1. Fast Exact Julian Date -> (year, doy, UTseconds) (Fliegel-Van Flandern)
@@ -133,6 +134,7 @@ function [rho, T_atm] = atmosphere(r_eci, jd, GMST_in)
     %% 5. Execute MATLAB NRLMSISE-00 Model
     [T_out, D] = atmosnrlmsise00(alt_m, lat, lon, year, doy, UTseconds, f107A, f107, aph, flags);
 
-    rho = D(6);       % Total mass density (kg/m^3)
-    T_atm = T_out(2); % Local atmospheric temperature (K)
+    rho   = D(6);       % Total mass density (kg/m^3)
+    T_atm = T_out(2);   % Local atmospheric temperature (K)
+    n_O   = D(2);       % Atomic oxygen number density (atoms/m^3)
 end
