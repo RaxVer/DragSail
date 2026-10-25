@@ -97,8 +97,12 @@ elseif is_aerostable
     if nargin >= 3 && ~isempty(rho_in)
         rho_local = rho_in;
     else
-        alt_km = max(100.0, r_mag - Re);
-        rho_local = 1.8e-14 * exp(-(alt_km - 689.0) / 62.0);
+        if nargin >= 5 && ~isempty(jd_in)
+            jd_eval = jd_in;
+        else
+            jd_eval = 2457877.5; % Default epoch (May 4, 2017) if called standalone
+        end
+        [rho_local, ~] = atmosphere(r, jd_eval);
     end
     if isfield(sc, 'weather_multiplier') && ~isempty(sc.weather_multiplier)
         rho_local = rho_local * sc.weather_multiplier;

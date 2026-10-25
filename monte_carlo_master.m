@@ -59,9 +59,10 @@ end
 all_t = cell(N_runs, 1);
 all_alt = cell(N_runs, 1);
 all_area = cell(N_runs, 1);
+all_aeff = cell(N_runs, 1);
 
 % Check for any previously completed run checkpoints matching this exact configuration
-config_sig = sprintf('%s_%s_%s_fp_torque_grav%d_%dkm_%gkg_%gm2_tol%.0e', ...
+config_sig = sprintf('%s_%s_%s_noaa_grav%d_%dkm_%gkg_%gm2_tol%.0e', ...
     base_satellite, base_material, lower(base_attitude_mode), base_gravity_order, ...
     round(base_altitude), base_mass, base_area, rkf_tolerance);
 completed_mask = false(N_runs, 1);
@@ -71,11 +72,12 @@ for i = 1:N_runs
     if isfile(done_file)
         try
             cp = load(done_file);
-            if isfield(cp, 'config_sig') && strcmpi(cp.config_sig, config_sig)
+            if isfield(cp, 'config_sig') && strcmpi(cp.config_sig, config_sig) && isfield(cp, 'aeff_down')
                 deorbit_times(i) = cp.deorbit_time_years;
                 all_t{i} = cp.t_down;
                 all_alt{i} = cp.alt_down;
                 all_area{i} = cp.area_down;
+                all_aeff{i} = cp.aeff_down;
                 completed_mask(i) = true;
                 fprintf('[CHECKPOINT LOADED] Run %d already finished (Deorbit: %.3f years)\n', i, deorbit_times(i));
             end
@@ -98,6 +100,7 @@ batch_deorbit_times = zeros(num_to_run, 1);
 batch_all_t = cell(num_to_run, 1);
 batch_all_alt = cell(num_to_run, 1);
 batch_all_area = cell(num_to_run, 1);
+batch_all_aeff = cell(num_to_run, 1);
 
 %% 4. The Parallel For-Loop (PARFOR)
 parfor idx = 1:num_to_run
@@ -108,7 +111,7 @@ parfor idx = 1:num_to_run
     
     % --- RUN THE CORE ENGINE WITH RUN ID CHECKPOINTING ---
     try
-        [d_time, t_down, alt_down, area_down] = run_mission_parallel( ...
+        [d_time, t_down, alt_down, area_down, aeff_down] = run_mission_parallel( ...
             base_altitude, base_satellite, base_mass, base_area, base_material, ...
             base_launch_date, alt_var, warp_mult, weather_mult, run_id, ...
             base_inclination, base_attitude_mode, [], ...
@@ -118,6 +121,7 @@ parfor idx = 1:num_to_run
         batch_all_t{idx} = t_down;
         batch_all_alt{idx} = alt_down;
         batch_all_area{idx} = area_down;
+        batch_all_aeff{idx} = aeff_down;
         
         disp(['[Worker ', num2str(run_id), '] Simulation completed successfully and saved to disk.']);
     catch ME
@@ -133,6 +137,7 @@ for idx = 1:num_to_run
     all_t{run_id} = batch_all_t{idx};
     all_alt{run_id} = batch_all_alt{idx};
     all_area{run_id} = batch_all_area{idx};
+    all_aeff{run_id} = batch_all_aeff{idx};
 end
 
 %% 5. Statistical Output & Summary Table
@@ -179,21 +184,9 @@ set(gca, 'FontSize', 10, 'Color', 'w', 'XColor', 'k', 'YColor', 'k', 'GridColor'
 
 subplot(1, 2, 2);
 hold on; grid on;
-Re_plot = 6378.1363;
-mu_plot = 398600.4418;
 for i = 1:N_runs
-    if ~isempty(all_t{i}) && ~isempty(all_alt{i})
-        alt_vec = max(100.0, all_alt{i});
-        r_vec = Re_plot + alt_vec;
-        v_vec = sqrt(mu_plot ./ r_vec) * 1000.0;
-        rho_est = 1.8e-14 * exp(-(alt_vec - 689.0) / 62.0) * weather_multipliers(i);
-        tau_aero_v = 0.5 * rho_est .* (v_vec.^2) * 2.2 .* all_area{i} * 0.17;
-        tau_srp_v  = 4.56e-6 * 1.3 .* all_area{i} * 0.17 * 0.70;
-        tau_mag_v  = 0.08 * (base_mass / 3.75) * 3.12e-5 .* ((Re_plot ./ r_vec).^3) * 1.58;
-        tau_dist_v = tau_srp_v + tau_mag_v;
-        theta_eq_v = (acos(0.5) * tau_dist_v + atan(0.025/0.17) * tau_aero_v) ./ (tau_dist_v + tau_aero_v);
-        A_eff_vec  = all_area{i} * 0.90 .* cos(theta_eq_v);
-        plot(all_t{i}, A_eff_vec, 'Color', [0.0 0.55 0.25 0.40], 'LineWidth', 0.7);
+    if ~isempty(all_t{i}) && ~isempty(all_aeff{i})
+        plot(all_t{i}, all_aeff{i}, 'Color', [0.0 0.55 0.25 0.40], 'LineWidth', 0.7);
     end
 end
 title(sprintf('Attitude-Projected Effective Drag Area (A_{eff})\n(%s - First-Principles Torque Equilibrium)', base_satellite), 'FontSize', 12, 'FontWeight', 'bold', 'Color', 'k');
@@ -223,6 +216,6 @@ writetable(summary_table, [filename_prefix, '_Summary.csv']);
 
 save([filename_prefix, '_Results.mat'], ...
     'deorbit_times', 'alt_variations', 'warp_multipliers', 'weather_multipliers', ...
-    'all_t', 'all_alt', 'all_area', 'summary_table');
+    'all_t', 'all_alt', 'all_area', 'all_aeff', 'summary_table');
 
 disp(['All data, summary CSV, and 300-DPI images saved with prefix: ', filename_prefix]);

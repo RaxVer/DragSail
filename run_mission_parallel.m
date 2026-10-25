@@ -1,4 +1,4 @@
-function [deorbit_time_years, t_down, alt_down, area_down] = run_mission_parallel( ...
+function [deorbit_time_years, t_down, alt_down, area_down, aeff_down] = run_mission_parallel( ...
     base_alt, base_satellite, base_mass, base_area, base_material, ...
     base_launch_date, alt_variation, warp_multiplier, weather_multiplier, run_id, ...
     base_inclination, base_attitude_mode, base_coning_deg, ...
@@ -123,22 +123,42 @@ end
 
 % Ensure strictly increasing unique timestamps for interp1 safety
 [t_unique, ia] = unique(t, 'stable');
-alt_down = interp1(t_unique, alt_full(ia), t_down, 'linear');
-area_down = interp1(t_unique, area_full(ia), t_down, 'linear');
+alt_down   = interp1(t_unique, alt_full(ia), t_down, 'linear');
+area_down  = interp1(t_unique, area_full(ia), t_down, 'linear');
+state_down = interp1(t_unique, state(ia, :), t_down, 'linear');
+
+% Compute exact ground-truth Attitude-Projected Effective Drag Area (aeff_down)
+% using live NRLMSISE-00 atmosphere, Sun position, and get_attitude (zero synthetic approximations)
+aeff_down = zeros(num_pts, 1);
+E_mod = sc.sail.material.youngs_modulus * warp_multiplier;
+omega_z = 7.292115e-5;
+for k = 1:num_pts
+    jd_k = start_date + t_down(k) / 86400.0;
+    st_k = state_down(k, :)';
+    r_k  = st_k(1:3);
+    v_k  = st_k(4:6);
+    [rho_k, ~] = atmosphere(r_k, jd_k);
+    [~, ~, r_S_k] = solar_position(jd_k);
+    [~, cos_a_k] = get_attitude(st_k, sc, rho_k, r_S_k(:), jd_k);
+    v_rel_k = [v_k(1) + omega_z * r_k(2); v_k(2) - omega_z * r_k(1); v_k(3)];
+    P_dyn_k = 0.5 * (rho_k * weather_multiplier) * (norm(v_rel_k) * 1000.0)^2;
+    warp_k  = max(0.75, 1.0 - 2e6 * (P_dyn_k / E_mod));
+    aeff_down(k) = area_down(k) * warp_k * 0.90 * cos_a_k;
+end
 
 % Convert time to years for plotting
 t_down = t_down / (365.25 * 86400);
 
 %% 8. ATOMIC SAVE OF COMPLETED RUN & CHECKPOINT CLEANUP
 if nargin >= 10 && ~isempty(run_id)
-    config_sig = sprintf('%s_%s_%s_fp_torque_grav%d_%dkm_%gkg_%gm2_tol%.0e', ...
+    config_sig = sprintf('%s_%s_%s_noaa_grav%d_%dkm_%gkg_%gm2_tol%.0e', ...
         base_satellite, base_material, lower(base_attitude_mode), base_gravity_order, ...
         round(base_alt), base_mass, base_area, rkf_tolerance);
     done_temp = sprintf('MC_Run_%d_done_temp.mat', run_id);
     done_file = sprintf('MC_Run_%d_done.mat', run_id);
     ck_file   = sprintf('checkpoint_%s.mat', ck_tag);
     try
-        save(done_temp, 'deorbit_time_years', 't_down', 'alt_down', 'area_down', 'config_sig', '-v7');
+        save(done_temp, 'deorbit_time_years', 't_down', 'alt_down', 'area_down', 'aeff_down', 'config_sig', '-v7');
         movefile(done_temp, done_file, 'f');
         if isfile(ck_file)
             delete(ck_file);
