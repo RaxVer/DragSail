@@ -104,10 +104,18 @@ else
     Cd_y = sentman_Cd(cos_alpha_y);
     Cd_z = sentman_Cd(cos_alpha_z);
 
-    % Effective Drag Area * Cd
-    A_Cd_body = sc.areas.face_x * cos_alpha_x * Cd_x + ...
-                sc.areas.face_y * cos_alpha_y * Cd_y + ...
-                sc.areas.face_z * cos_alpha_z * Cd_z;
+    % Effective Drag Area * Cd (when the rear drag sail is deployed, the 1U
+    % X-face hub is physically overlapped by the sail center, and the side
+    % bus faces are geometrically wake-shielded at low angles of attack)
+    if isfield(sc, 'sail') && sc.sail.is_deployed
+        sin2_alpha_x = max(0.0, 1.0 - cos_alpha_x * cos_alpha_x);
+        A_Cd_body = sin2_alpha_x * (sc.areas.face_y * cos_alpha_y * Cd_y + ...
+                                    sc.areas.face_z * cos_alpha_z * Cd_z);
+    else
+        A_Cd_body = sc.areas.face_x * cos_alpha_x * Cd_x + ...
+                    sc.areas.face_y * cos_alpha_y * Cd_y + ...
+                    sc.areas.face_z * cos_alpha_z * Cd_z;
+    end
 
     % Add sail area if deployed
     if isfield(sc, 'sail') && sc.sail.is_deployed

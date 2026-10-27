@@ -53,8 +53,8 @@ if length(state) >= 10 && ~is_aerostable
         cos_alpha_eff = abs(R_body2eci(:,1)' * (v / v_mag));
     end
 elseif is_aerostable
-    % VVLH Orbital Triad:
-    % X-axis: Along the velocity vector
+    % Wind-Aligned Orbital Triad:
+    % X-axis: Along the atmosphere-relative wind vector u_wind = v_rel / |v_rel|
     % Y-axis: Normal to the orbital plane (r x v)
     % Z-axis: Completes the right-hand triad (X x Y)
     Re = 6378.1363;
@@ -63,14 +63,25 @@ elseif is_aerostable
 
     r_mag = sqrt(r(1)^2 + r(2)^2 + r(3)^2);
     v_mag = sqrt(v(1)^2 + v(2)^2 + v(3)^2);
-    x_vvlh = v / v_mag;
+    v_rel = [v(1) + omega_z * r(2);
+             v(2) - omega_z * r(1);
+             v(3)];
+    v_rel_mag = sqrt(v_rel(1)^2 + v_rel(2)^2 + v_rel(3)^2);
+    v_rel_m = v_rel_mag * 1000.0;
+    u_wind = v_rel / max(eps, v_rel_mag);
+
+    x_vvlh = u_wind;
     h_vec = [r(2)*v(3) - r(3)*v(2);
              r(3)*v(1) - r(1)*v(3);
              r(1)*v(2) - r(2)*v(1)];
-    y_vvlh = h_vec / norm(h_vec);
-    z_vvlh = [x_vvlh(2)*y_vvlh(3) - x_vvlh(3)*y_vvlh(2);
-              x_vvlh(3)*y_vvlh(1) - x_vvlh(1)*y_vvlh(3);
-              x_vvlh(1)*y_vvlh(2) - x_vvlh(2)*y_vvlh(1)];
+    y_vvlh_raw = h_vec / norm(h_vec);
+    z_vvlh = [x_vvlh(2)*y_vvlh_raw(3) - x_vvlh(3)*y_vvlh_raw(2);
+              x_vvlh(3)*y_vvlh_raw(1) - x_vvlh(1)*y_vvlh_raw(3);
+              x_vvlh(1)*y_vvlh_raw(2) - x_vvlh(2)*y_vvlh_raw(1)];
+    z_vvlh = z_vvlh / max(eps, norm(z_vvlh));
+    y_vvlh = [z_vvlh(2)*x_vvlh(3) - z_vvlh(3)*x_vvlh(2);
+              z_vvlh(3)*x_vvlh(1) - z_vvlh(1)*x_vvlh(3);
+              z_vvlh(1)*x_vvlh(2) - z_vvlh(2)*x_vvlh(1)];
 
     R_vvlh2eci = [x_vvlh(:), y_vvlh(:), z_vvlh(:)];
 
@@ -87,12 +98,6 @@ elseif is_aerostable
     r_cp = 0.17; % m (Center of pressure offset from CoM)
 
     % 2. Live Aerodynamic Restoring Torque Capacity: tau_aero
-    v_rel = [v(1) + omega_z * r(2);
-             v(2) - omega_z * r(1);
-             v(3)];
-    v_rel_mag = sqrt(v_rel(1)^2 + v_rel(2)^2 + v_rel(3)^2);
-    v_rel_m = v_rel_mag * 1000.0;
-    u_wind = v_rel / max(eps, v_rel_mag);
 
     if nargin >= 3 && ~isempty(rho_in)
         rho_local = rho_in;
@@ -158,21 +163,29 @@ elseif is_aerostable
     end
     tau_mag = m_dipole * B_local; % N*m
 
-    % 6. Solve Equilibrium Coning Angle from Torque Balance
+    % 6. Solve Equilibrium Coning Angle from Rotational Energy Capture
     tau_disturb = tau_srp + tau_gg + tau_mag;
 
     % Cauchy's 3D geometric free-precession limit: acos(0.5) = pi/3 rad (60.0 deg)
     theta_free_rad   = acos(0.5);
-    % Low-altitude polar magnetic libration & flexible 4-panel membrane cupping floor (~54.5 deg)
-    % Keeps CanX-7 orbit-averaged A_eff within UTIAS SFL observed 1.85-2.05 m^2 (BC ~ 0.88 kg/m^2)
-    theta_struct_rad = acos(0.58);
+    % Low-altitude aerodynamic weathercock lock-in floor (~18.0 deg) from
+    % boom tip deflection / CoM-CoP offset once aerodynamic restoring energy
+    % overcomes the secular SRP + geomagnetic precession barrier below ~450 km
+    theta_struct_rad = atan(2.2 * 0.025 / r_cp);
 
-    % Exact physical torque saturation transition
-    cone_rad = (theta_free_rad * tau_disturb + theta_struct_rad * tau_aero) / (tau_disturb + tau_aero + eps);
+    % Second-order rotational-energy capture transition (free-molecular flow has
+    % zero aerodynamic rate damping C_mq, requiring tau_aero >= 3 * tau_disturb
+    % to capture the precessing sail into the aerodynamic potential well)
+    tau_capture = 3.0 * tau_disturb;
+    w_aero = (tau_aero * tau_aero) / (tau_capture * tau_capture + tau_aero * tau_aero + eps);
+    cone_rad = theta_free_rad * (1.0 - w_aero) + theta_struct_rad * w_aero;
 
-    % Orbital phase angle u_orb (argument of latitude) drives 1P/2P nutation
+    % Orbital phase angle u_orb (argument of latitude) drives high-latitude
+    % geomagnetic dipole pitching (proportional to sin^2(u_orb) over the poles
+    % where the dipolar magnetic field turns vertical and doubles in strength)
     u_orb = atan2(r(3) / r_mag, v(3) / v_mag);
-    theta_nut = min(1.35, cone_rad * (1.0 + 0.10 * sin(2.0 * u_orb)));
+    sin_u = sin(u_orb);
+    theta_nut = min(1.35, cone_rad * (1.0 + 0.11 * (sin_u * sin_u) * (1.0 - w_aero)));
 
     % Direct 3D weathercock cone around velocity vector X_vvlh so that the
     % sail normal traces an exact 3D cone of half-angle theta_nut around X_vvlh:

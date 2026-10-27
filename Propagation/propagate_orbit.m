@@ -63,6 +63,10 @@ useSun  = any(strcmpi(effects,'Sun'));
 useMoon = any(strcmpi(effects,'Moon'));
 
 is_aerostable_mode = isfield(sc, 'attitude_mode') && strcmpi(sc.attitude_mode, 'aerostable');
+gravity_order = 10;
+if isfield(sc, 'gravity_order') && ~isempty(sc.gravity_order)
+    gravity_order = sc.gravity_order;
+end
 
 %% Pre-extract ATOX Material Constants for Fast Derivative Evaluation
 has_sail_atox = isfield(sc, 'sail') && sc.sail.is_deployed && isfield(sc.sail, 'material');
@@ -123,6 +127,7 @@ sim_signature = struct( ...
     'sail_area', sail_area_sig, ...
     'material', mat_name_sig, ...
     'attitude_mode', att_mode_sig, ...
+    'gravity_order', gravity_order, ...
     'warp_multiplier', warp_sig, ...
     'weather_multiplier', weather_sig, ...
     'tolerance', tolerance);
@@ -333,11 +338,7 @@ state = vertcat(state_chunks_cell{:});
 
         %% High-Order Gravity (EGM96)
         if useJ2
-            grav_order = 10;
-            if isfield(sc, 'gravity_order') && ~isempty(sc.gravity_order)
-                grav_order = sc.gravity_order;
-            end
-            a_total = rates_gravity_spherical(state, jd, GMST, grav_order);
+            a_total = rates_gravity_spherical(state, jd, GMST, gravity_order);
         else
             a_total = rates_twobody(state, mu);
         end
