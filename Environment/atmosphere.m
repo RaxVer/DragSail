@@ -46,7 +46,7 @@ function [rho, T_atm, n_O] = atmosphere(r_eci, jd, GMST_in)
 
     is_leap = (mod(year, 4) == 0 && (mod(year, 100) ~= 0 || mod(year, 400) == 0));
     K_leap = 2 - is_leap;
-    doy = floor((275 * month) / 9) - K_leap * floor((month + 9) / 12) + day_of_month;
+    doy = min(365, floor((275 * month) / 9) - K_leap * floor((month + 9) / 12) + day_of_month);
 
     %% 2. ECI to ECEF Conversion
     if nargin >= 3 && ~isempty(GMST_in)

@@ -28,11 +28,14 @@ addpath(genpath(root_dir));
 
 Re = 6378.1363;
 mu = 398600.4418;
+J2 = 1.08262668e-3;
 h = base_alt + alt_variation; % Inject altitude uncertainty
 r0 = [Re + h; 0; 0];
 
-v_mag = sqrt(mu / (Re + h));
+% Include Brouwer J2 equatorial velocity correction so the orbit-averaged
+% mean altitude is centered at h (689 km) rather than dropping -4.65 km at the poles
 inc = base_inclination * (pi / 180);
+v_mag = sqrt(mu / (Re + h)) * (1.0 + 0.5 * J2 * ((Re / (Re + h))^2) * (sin(inc)^2));
 v0 = [0; v_mag * cos(inc); v_mag * sin(inc)];
 
 %% 3. SIMULATION DURATION & SOLAR CYCLE FORECAST

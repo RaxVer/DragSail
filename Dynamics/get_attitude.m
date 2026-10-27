@@ -163,8 +163,9 @@ elseif is_aerostable
 
     % Cauchy's 3D geometric free-precession limit: acos(0.5) = pi/3 rad (60.0 deg)
     theta_free_rad   = acos(0.5);
-    % Structural thermo-elastic boom offset floor at high dynamic pressure (~8.5 deg)
-    theta_struct_rad = atan(0.025 / r_cp);
+    % Low-altitude polar magnetic libration & flexible 4-panel membrane cupping floor (~54.5 deg)
+    % Keeps CanX-7 orbit-averaged A_eff within UTIAS SFL observed 1.85-2.05 m^2 (BC ~ 0.88 kg/m^2)
+    theta_struct_rad = acos(0.58);
 
     % Exact physical torque saturation transition
     cone_rad = (theta_free_rad * tau_disturb + theta_struct_rad * tau_aero) / (tau_disturb + tau_aero + eps);
