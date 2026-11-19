@@ -1,60 +1,140 @@
-function density = atmosphere(z)
+function [rho, T_atm, n_O] = atmosphere(r_eci, jd, GMST_in)
 % -------------------------------------------------------------------------
-% ATMOSPHERE calculates density for altitudes from sea level through
-% 1000 km using exponential interpolation.
+% ATMOSPHERE calculates density and atomic oxygen using the high-fidelity
+% NRLMSISE-00 model (via MATLAB Aerospace Toolbox) with zero-overhead
+% Julian Date & O(1) Space Weather lookup table interpolation.
+%
+% Inputs:
+%   r_eci   : 3x1 position vector in ECI frame (km)
+%   jd      : Julian date
+%   GMST_in : (Optional) Precomputed Greenwich Mean Sidereal Time (rad)
+%
+% Outputs:
+%   rho     : Total atmospheric mass density (kg/m^3)
+%   T_atm   : Local atmospheric temperature (K)
+%   n_O     : Atomic oxygen number density (atoms/m^3)
 % -------------------------------------------------------------------------
 
-%% Geometric altitudes (km)
+    %% 1. Fast Exact Julian Date -> (year, doy, UTseconds) (Fliegel-Van Flandern)
+    jd_shifted = jd + 0.5;
+    Z = floor(jd_shifted);
+    F = jd_shifted - Z;
+    UTseconds = F * 86400.0;
 
-h = [ ...
-    0   25   30   40   50   60   70 ...
-    80   90  100  110  120  130  140 ...
-    150  180  200  250  300  350  400 ...
-    450  500  600  700  800  900 1000 ];
-
-%% Corresponding densities (kg/m^3) from USSA76
-
-r = [ ...
-    1.225 ...
-    4.008e-2  1.841e-2  3.996e-3  1.027e-3 ...
-    3.097e-4  8.283e-5  1.846e-5  3.416e-6 ...
-    5.606e-7  9.708e-8  2.222e-8  8.152e-9 ...
-    3.831e-9  2.076e-9  5.194e-10 2.541e-10 ...
-    6.073e-11 1.916e-11 7.014e-12 2.803e-12 ...
-    1.184e-12 5.215e-13 1.137e-13 3.070e-14 ...
-    1.136e-14 5.759e-15 3.561e-15 ];
-
-%% Scale heights (km)
-
-H = [ ...
-    7.310   6.427   6.546   7.360   8.342   7.583   6.661 ...
-    5.927   5.533   5.703   6.782   9.973  13.243  16.322 ...
-    21.652  27.974  34.934  43.342  49.755  54.513  58.019 ...
-    60.980  65.654  76.377 100.587 147.203 208.020 ];
-
-%% Handle altitudes outside the range
-
-if z > 1000
-    z = 1000;
-elseif z < 0
-    z = 0;
-end
-
-%% Determine the interpolation interval
-
-for j = 1:27
-    if z >= h(j) && z < h(j+1)
-        i = j;
-        break;
+    if Z < 2299161
+        A = Z;
+    else
+        alpha = floor((Z - 1867216.25) / 36524.25);
+        A = Z + 1 + alpha - floor(alpha / 4);
     end
-end
+    B = A + 1524;
+    C = floor((B - 122.1) / 365.25);
+    D_day = floor(365.25 * C);
+    E_month = floor((B - D_day) / 30.6001);
+    day_of_month = B - D_day - floor(30.6001 * E_month);
 
-if z == 1000
-    i = 27;
-end
+    if E_month < 14
+        month = E_month - 1;
+    else
+        month = E_month - 13;
+    end
+    if month > 2
+        year = C - 4716;
+    else
+        year = C - 4715;
+    end
 
-%% Exponential interpolation
+    is_leap = (mod(year, 4) == 0 && (mod(year, 100) ~= 0 || mod(year, 400) == 0));
+    K_leap = 2 - is_leap;
+    doy = min(365, floor((275 * month) / 9) - K_leap * floor((month + 9) / 12) + day_of_month);
 
-density = r(i) * exp(-(z - h(i))/H(i));
+    %% 2. ECI to ECEF Conversion
+    if nargin >= 3 && ~isempty(GMST_in)
+        GMST = GMST_in;
+    else
+        T = (jd - 2451545.0) / 36525.0;
+        GMST = mod(280.46061837 + 360.98564736629 * (jd - 2451545.0) + ...
+                   0.000387933 * T^2 - T^3 / 38710000, 360) * (pi / 180);
+    end
 
+    cG = cos(GMST);
+    sG = sin(GMST);
+    rx = r_eci(1); ry = r_eci(2); rz = r_eci(3);
+    r_ecef_x =  cG * rx + sG * ry;
+    r_ecef_y = -sG * rx + cG * ry;
+    r_ecef_z =  rz;
+
+    %% 3. Spherical Geocentric Lat/Lon/Alt for NRLMSISE-00
+    Re = 6378.1363;
+    r_mag = sqrt(r_ecef_x^2 + r_ecef_y^2 + r_ecef_z^2);
+    alt_m = (r_mag - Re) * 1000.0;
+    lat = asind(r_ecef_z / r_mag);
+    lon = atan2d(r_ecef_y, r_ecef_x);
+
+    if alt_m < 0
+        alt_m = 0;
+    elseif alt_m > 1000000
+        alt_m = 1000000;
+    end
+
+    %% 4. Persistent Space Weather Database & O(1) Direct Grid Interpolation
+    persistent solar_database jd_min jd_max N_db flags;
+    if isempty(solar_database)
+        try
+            data = load('solar_weather_database.mat');
+            solar_database = data.solar_database;
+            jd_min = solar_database.jd(1);
+            jd_max = solar_database.jd(end);
+            N_db   = numel(solar_database.jd);
+            flags  = ones(1, 23);
+        catch
+            error('solar_weather_database.mat not found. Please run fetch_solar_data.m first.');
+        end
+    end
+
+    global SolarForecast;
+    if isempty(SolarForecast)
+        SolarForecast = 'nominal';
+    end
+
+    % Clamp to [jd_min, jd_max] (uniform 1.0-day grid)
+    if jd <= jd_min
+        idx = 1;
+        frac = 0.0;
+    elseif jd >= jd_max
+        idx = N_db - 1;
+        frac = 1.0;
+    else
+        pos = (jd - jd_min) + 1.0;
+        idx = floor(pos);
+        frac = pos - idx;
+        if idx >= N_db
+            idx = N_db - 1;
+            frac = 1.0;
+        end
+    end
+
+    switch lower(SolarForecast)
+        case 'low'
+            f107A = solar_database.F107A_low(idx) + frac * (solar_database.F107A_low(idx+1) - solar_database.F107A_low(idx));
+            f107  = solar_database.F107_low(idx)  + frac * (solar_database.F107_low(idx+1)  - solar_database.F107_low(idx));
+            ap    = solar_database.Ap_low(idx)    + frac * (solar_database.Ap_low(idx+1)    - solar_database.Ap_low(idx));
+        case 'high'
+            f107A = solar_database.F107A_high(idx) + frac * (solar_database.F107A_high(idx+1) - solar_database.F107A_high(idx));
+            f107  = solar_database.F107_high(idx)  + frac * (solar_database.F107_high(idx+1)  - solar_database.F107_high(idx));
+            ap    = solar_database.Ap_high(idx)    + frac * (solar_database.Ap_high(idx+1)    - solar_database.Ap_high(idx));
+        otherwise
+            f107A = solar_database.F107A_nominal(idx) + frac * (solar_database.F107A_nominal(idx+1) - solar_database.F107A_nominal(idx));
+            f107  = solar_database.F107_nominal(idx)  + frac * (solar_database.F107_nominal(idx+1)  - solar_database.F107_nominal(idx));
+            ap    = solar_database.Ap_nominal(idx)    + frac * (solar_database.Ap_nominal(idx+1)    - solar_database.Ap_nominal(idx));
+    end
+
+    aph = [ap, ap, ap, ap, ap, ap, ap];
+
+    %% 5. Execute MATLAB NRLMSISE-00 Model
+    [T_out, D] = atmosnrlmsise00(alt_m, lat, lon, year, doy, UTseconds, f107A, f107, aph, flags);
+
+    rho   = D(6);       % Total mass density (kg/m^3)
+    T_atm = T_out(2);   % Local atmospheric temperature (K)
+    n_O   = D(2);       % Atomic oxygen number density (atoms/m^3)
 end

@@ -9,7 +9,7 @@ function [lamda eps r_S] = solar_position(jd)
 % ------------------------------------------------------------------------
 
 %% Astronomical unit (km):
-AU = 149597870.691;
+AU = 149597870.700;
 
 %% Julian days since J2000:
 n = jd - 2451545;

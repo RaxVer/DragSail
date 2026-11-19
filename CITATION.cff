@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+title: "DragSail Digital Twin: High-Fidelity 14-DOF Orbital Decay & Parallel Monte Carlo Research Engine"
+message: "If you use this software or the associated 14-DOF physical models in your research, please cite this repository."
+type: software
+authors:
+  - family-names: Verma
+    given-names: Raxit
+repository-code: "https://github.com/RaxVer/DragSail"
+branch: "montecarlo-optimized"
+keywords:
+  - orbital-mechanics
+  - drag-sail
+  - cubesat
+  - space-debris-mitigation
+  - rkf45
+  - nrlmsise-00
+  - sentman-free-molecular-flow
+  - digital-twin
+  - canx-7

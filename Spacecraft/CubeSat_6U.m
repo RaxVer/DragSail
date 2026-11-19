@@ -35,6 +35,12 @@ sc.body.length = 0.3405; % 340.5 mm
 sc.body.width  = 0.2263; % 226.3 mm
 sc.body.height = 0.1000; % 100.0 mm
 
+% Moment of Inertia (kg*m^2) assuming uniform cuboid
+I_xx = (1/12) * sc.mass * (sc.body.width^2 + sc.body.height^2);
+I_yy = (1/12) * sc.mass * (sc.body.length^2 + sc.body.height^2);
+I_zz = (1/12) * sc.mass * (sc.body.length^2 + sc.body.width^2);
+sc.inertia = diag([I_xx, I_yy, I_zz]);
+
 % Face Areas
 sc.areas.face_x = sc.body.width * sc.body.height;
 sc.areas.face_y = sc.body.length * sc.body.height;
@@ -93,6 +99,11 @@ sc.sail.position = 'back';
 
 % Deployment status
 sc.sail.is_deployed = false;
+
+% Drag Sail Material Profile
+% Options: Aluminized_Kapton(), Aluminized_Mylar(), CP1_Polyimide(), Teflon_FEP()
+sc.sail.material = Aluminized_Kapton();
+
 
 end
 % ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

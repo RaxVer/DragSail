@@ -1,0 +1,22 @@
+# MATLAB Temporary & Autosave Files
+*.asv
+*.m~
+*.slxc
+
+# Simulation Checkpoints & Large Output Artifacts
+checkpoint_*.mat
+MC_Run_*_done*.mat
+MC_*_Results.mat
+MC_*_Summary.csv
+Simulation_Data_*.csv
+
+# Generated Publication Figures
+*.png
+*.fig
+*.eps
+
+# OS & Editor Metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp

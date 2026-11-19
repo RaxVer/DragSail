@@ -71,49 +71,49 @@ tout = t;
 yout = y';
 h    = (tf - t0)/100; % Assumed initial time step.
 
-while t < tf
-    hmin = 16*eps(t);
-    ti   = t;
-    yi   = y;
-    %...Evaluate the time derivative(s) at six points within the current
-    %   interval:
-    for i = 1:6
-        t_inner = ti + a(i)*h;
-        y_inner = yi;
-        for j = 1:i-1
-            y_inner = y_inner + h*b(i,j)*f(:,j);
+    while t < tf
+        hmin = 16*eps(t);
+        ti   = t;
+        yi   = y;
+        %...Evaluate the time derivative(s) at six points within the current
+        %   interval:
+        for i = 1:6
+            t_inner = ti + a(i)*h;
+            y_inner = yi;
+            for j = 1:i-1
+                y_inner = y_inner + h*b(i,j)*f(:,j);
+            end
+            f(:,i) = feval(ode_function, t_inner, y_inner);
         end
-        f(:,i) = feval(ode_function, t_inner, y_inner);
-    end
 
-    %...Compute the maximum truncation error:
-    te     = h*f*(c4' - c5'); % Difference between 4th and
-    % 5th order solutions
+        %...Compute the maximum truncation error:
+        te     = h*f*(c4' - c5'); % Difference between 4th and
+        % 5th order solutions
 
-    te_max = max(abs(te));
+        te_max = max(abs(te));
 
-    %...Compute the allowable truncation error:
-    ymax       = max(abs(y));
-    te_allowed = tol*max(ymax,1.0);
+        %...Compute the allowable truncation error:
+        ymax       = max(abs(y));
+        te_allowed = tol*max(ymax,1.0);
 
-    %...Compute the fractional change in step size:
-    delta = (te_allowed/(te_max + eps))^(1/5);
+        %...Compute the fractional change in step size (with 0.9 safety factor):
+        delta = 0.9 * (te_allowed/(te_max + eps))^(1/5);
 
-    %...If the truncation error is in bounds, then update the solution:
-    if te_max <= te_allowed
-        h    = min(h, tf-t);
-        t    = t + h;
-        y    = yi + h*f*c5';
-        tout = [tout;t];
-        yout = [yout;y'];
-        
-        if nargin == 5 && ~isempty(event_function)
-            if event_function(t, y)
-                fprintf('\n\n Simulation stopped: Crash Event Triggered at time %g s.\n\n', t);
-                break;
+        %...If the truncation error is in bounds, then update the solution:
+        if te_max <= te_allowed
+            h    = min(h, tf-t);
+            t    = t + h;
+            y    = yi + h*f*c5';
+            tout = [tout;t];
+            yout = [yout;y'];
+            
+            if nargin == 5 && ~isempty(event_function)
+                if event_function(t, y)
+                    fprintf('\n\n Simulation stopped: Crash Event Triggered at time %g s.\n\n', t);
+                    break;
+                end
             end
         end
-    end
 
     %...Update the time step:
     h = min(delta*h, 4*h);
