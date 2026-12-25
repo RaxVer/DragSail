@@ -26,23 +26,23 @@ from atmo_grid_builder import build_or_load_atmo_grid
 # =========================================================================
 # 1. BASELINE CONFIGURATION HEADER (100% EDITABLE — NOTHING HARDCODED)
 # =========================================================================
-MISSION_NAME         = "CanX-7 (UTIAS-SFL)"
-ACTUAL_FLIGHT_DAYS   = 1813.0           # Reference only (does NOT affect physics)
+MISSION_NAME         = "InflateSail (Surrey/QB50)"
+ACTUAL_FLIGHT_DAYS   = 72.0             # Reference only (does NOT affect physics)
 
-BASE_ALTITUDE        = 689.0            # Initial deployment altitude (km)
-BASE_INCLINATION     = 98.2             # Orbital inclination (deg)
+BASE_ALTITUDE        = 505.0            # Initial deployment altitude (km)
+BASE_INCLINATION     = 97.44            # Orbital inclination (deg)
 BASE_SATELLITE       = "3U"             # Form factor: "1U", "3U", "6U", "12U"
-BASE_MASS            = 3.75             # Total satellite mass (kg)
-BASE_AREA            = 4.0              # Deployed drag sail area (m^2)
-BASE_MATERIAL        = "Kapton"         # Material: "Kapton", "Mylar", "CP1", "Teflon", "PEN"
-BASE_FILM_THICK_M    = None             # Override thickness (m), or None for material default
-BASE_LAUNCH_DATE     = (2017, 5, 4)     # Deployment epoch (Year, Month, Day) UTC
-MAX_DURATION_YEARS   = 7.0              # Maximum simulation window (years)
+BASE_MASS            = 3.2              # Total satellite mass (kg)
+BASE_AREA            = 10.0             # Deployed drag sail area (m^2)
+BASE_MATERIAL        = "PEN"            # Material: "Kapton", "Mylar", "CP1", "Teflon", "PEN"
+BASE_FILM_THICK_M    = None             # Override thickness (m), or None for material default (PEN: 12.0e-6)
+BASE_LAUNCH_DATE     = (2017, 6, 23)    # Deployment epoch (Year, Month, Day) UTC
+MAX_DURATION_YEARS   = 2.0              # Maximum simulation window (years)
 BASE_GRAVITY_ORDER   = 10               # Full EGM96 degree & order (2..10)
 RKF_TOLERANCE        = 1e-10            # Adaptive RKF45 tolerance
 
 # Spacecraft & Sail Physics Parameters (previously hardcoded — now fully editable!)
-BASE_R_CP_M          = 0.17             # CoM-to-CoP lever arm (m) [CanX-7: 0.17 | InflateSail: 1.0]
+BASE_R_CP_M          = 1.0              # CoM-to-CoP lever arm (m) [CanX-7: 0.17 | InflateSail: 1.0]
 BASE_DIHEDRAL_FACTOR = 0.90             # 4-panel cant/crease projection factor [0.0..1.0]
 BASE_K_WARP          = 2.0e6            # Membrane billowing stiffness factor
 BASE_M_DIPOLE        = None             # Residual magnetic dipole (A*m^2), or None = 0.08*(m/3.75)
