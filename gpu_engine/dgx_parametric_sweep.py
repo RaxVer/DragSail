@@ -101,7 +101,6 @@ def main():
         c.polar_lib_amp = 0.11
         c.srp_base_frac = 0.40
         c.cd_nom = 2.2
-        c.aerostable = 1
         c.gravity_order = BASE_GRAVITY_ORDER
 
     out_deorbit = np.zeros(n_runs, dtype=np.float64)

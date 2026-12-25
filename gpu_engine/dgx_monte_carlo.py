@@ -93,7 +93,6 @@ class RunConfig(ctypes.Structure):
         ("polar_lib_amp", ctypes.c_double),
         ("srp_base_frac", ctypes.c_double),
         ("cd_nom", ctypes.c_double),
-        ("aerostable", ctypes.c_int),
         ("gravity_order", ctypes.c_int),
     ]
 
@@ -178,7 +177,6 @@ def main():
         c.polar_lib_amp = BASE_POLAR_LIB_AMP
         c.srp_base_frac = BASE_SRP_BASE_FRAC
         c.cd_nom = BASE_CD_NOM
-        c.aerostable = 1
         c.gravity_order = BASE_GRAVITY_ORDER
 
     out_deorbit = np.zeros(N_RUNS, dtype=np.float64)

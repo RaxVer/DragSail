@@ -7,7 +7,6 @@ Evaluates 2,400+ simultaneous 14-DOF RKF45 trajectories across:
   - 4 Sail materials (Kapton, Mylar, CP1, Teflon)
   - 5 Sail areas (1.0, 2.0, 4.0, 6.0, 10.0 m^2)
   - 15 Initial altitudes (450 to 870 km, 30 km steps)
-  - 2 Attitude regimes (aerostable, tumbling)
 Generates the complete FCC 5-Year Regulatory Compliance Atlas for the research paper.
 """
 
@@ -31,10 +30,9 @@ from dgx_monte_carlo import RunConfig, compile_cuda_if_needed
 # 1. FULL H100 SUPER-SWEEP CONFIGURATION HEADER (EDITABLE — ZERO LIMITERS)
 # =========================================================================
 SATELLITES         = ["1U", "3U", "6U", "12U"]
-MATERIALS          = ["Kapton", "Mylar", "CP1", "Teflon"]
+MATERIALS          = ["Kapton", "Mylar", "CP1", "Teflon", "PEN"]
 SAIL_AREAS_M2      = [1.0, 2.0, 4.0, 6.0, 10.0]
 ALTITUDES_KM       = [450.0 + 30.0 * k for k in range(15)]   # 450..870 km
-ATTITUDE_MODES     = ["aerostable", "tumbling"]
 BASE_INCLINATION   = 98.2                                     # deg (SSO)
 BASE_LAUNCH_DATE   = (2017, 5, 4)                             # Reuses cached May 2017 HD grid!
 MAX_DURATION_YEARS = 7.0                                      # Reuses cached 7-yr HD grid instantly!
@@ -72,17 +70,16 @@ def main():
     inc = math.radians(BASE_INCLINATION)
 
     meta = [
-        (sat, mat, area, alt, mode)
+        (sat, mat, area, alt)
         for sat in SATELLITES
         for mat in MATERIALS
         for area in SAIL_AREAS_M2
         for alt in ALTITUDES_KM
-        for mode in ATTITUDE_MODES
     ]
     n_runs = len(meta)
     configs = (RunConfig * n_runs)()
 
-    for i, (sat, mat, area, h, mode) in enumerate(meta):
+    for i, (sat, mat, area, h) in enumerate(meta):
         sc = get_spacecraft_params(sat, None, area, mat)
         r_eq = RE_KM + h
         v_mag = math.sqrt(MU_KM3_S2 / r_eq) * (1.0 + 0.398 * J2 * ((RE_KM / r_eq) ** 2) * (math.sin(inc) ** 2))
@@ -109,7 +106,6 @@ def main():
         c.polar_lib_amp = 0.11
         c.srp_base_frac = 0.40
         c.cd_nom = 2.2
-        c.aerostable = 1 if mode == "aerostable" else 0
         c.gravity_order = BASE_GRAVITY_ORDER
 
     out_deorbit = np.zeros(n_runs, dtype=np.float64)
@@ -140,22 +136,21 @@ def main():
             "Material": mat,
             "Sail_Area_m2": area,
             "Altitude_km": alt,
-            "Attitude_Mode": mode,
             "Deorbit_Years": round(float(yrs), 5),
             "Deorbit_Days": round(float(yrs * 365.25), 2),
             "FCC_5Yr_Compliant": bool(yrs <= 5.0),
         }
-        for (sat, mat, area, alt, mode), yrs in zip(meta, out_deorbit)
+        for (sat, mat, area, alt), yrs in zip(meta, out_deorbit)
     ])
     out_dir = os.path.join(gpu_dir, "results")
     os.makedirs(out_dir, exist_ok=True)
-    csv_path = os.path.join(out_dir, "H100_FCC_5Yr_SuperSweep_2400.csv")
+    csv_path = os.path.join(out_dir, "H100_FCC_5Yr_SuperSweep.csv")
     df.to_csv(csv_path, index=False)
 
-    # Generate 2x2 publication-grade FCC 5-year compliance heatmap atlas (Kapton, aerostable)
+    # Generate 2x2 publication-grade FCC 5-year compliance heatmap atlas (Kapton)
     fig, axes = plt.subplots(2, 2, figsize=(13, 9.5), dpi=300, sharex=True, sharey=True)
     for ax, sat in zip(axes.ravel(), SATELLITES):
-        sub = df[(df["Satellite"] == sat) & (df["Material"] == "Kapton") & (df["Attitude_Mode"] == "aerostable")]
+        sub = df[(df["Satellite"] == sat) & (df["Material"] == "Kapton")]
         piv = sub.pivot(index="Sail_Area_m2", columns="Altitude_km", values="Deorbit_Years")
         im = ax.imshow(piv.values, aspect="auto", origin="lower", cmap="RdYlGn_r", vmin=0.5, vmax=7.0)
         ax.set_xticks(range(len(piv.columns)))

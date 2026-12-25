@@ -40,7 +40,7 @@ MISSIONS = [
         "alt_km": 689.0, "inc_deg": 98.20,
         "deploy_date": (2017, 5, 4), "grid_date": (2017, 5, 4),
         "grid_years": 7.0, "max_years": 7.0,
-        "actual_days": 1813.0, "mode": "aerostable",
+        "actual_days": 1813.0,
     },
     {
         "name": "InflateSail (Surrey/QB50)",
@@ -48,7 +48,7 @@ MISSIONS = [
         "alt_km": 505.0, "inc_deg": 97.44, "r_cp": 1.0,
         "deploy_date": (2017, 6, 23), "grid_date": (2017, 5, 4),   # Reuses cached May 2017 7-yr grid!
         "grid_years": 7.0, "max_years": 2.0,
-        "actual_days": 72.0, "mode": "aerostable",
+        "actual_days": 72.0,
     },
     {
         "name": "NanoSail-D2 (NASA MSFC/ARC)",
@@ -56,7 +56,7 @@ MISSIONS = [
         "alt_km": 650.0, "inc_deg": 72.00,
         "deploy_date": (2011, 1, 20), "grid_date": (2011, 1, 20),
         "grid_years": 1.5, "max_years": 1.5,
-        "actual_days": 240.0, "mode": "aerostable",
+        "actual_days": 240.0,
     },
 ]
 # =========================================================================
@@ -122,11 +122,10 @@ def main():
             c.polar_lib_amp = 0.11
             c.srp_base_frac = 0.40
             c.cd_nom = 2.2
-            c.aerostable = 1 if m["mode"] == "aerostable" else 0
             c.gravity_order = BASE_GRAVITY_ORDER
 
         out_deorbit = np.zeros(N_RUNS_PER_MISSION, dtype=np.float64)
-        print(f"\n[VALIDATING] {m['name']} ({m['alt_km']} km, {m['area']} m^2, {m['mass']} kg, mode={m['mode']})...")
+        print(f"\n[VALIDATING] {m['name']} ({m['alt_km']} km, {m['area']} m^2, {m['mass']} kg)...")
         t0 = time.time()
         rc = lib.launch_rkf45_batch(
             N_RUNS_PER_MISSION, configs,
@@ -155,7 +154,6 @@ def main():
             "Altitude_km": m["alt_km"],
             "Mass_kg": m["mass"],
             "Sail_Area_m2": m["area"],
-            "Mode": m["mode"],
             "Actual_Days": m["actual_days"],
             "Sim_Days": round(sim_days, 2),
             "Actual_Years": round(m["actual_days"] / 365.25, 4),

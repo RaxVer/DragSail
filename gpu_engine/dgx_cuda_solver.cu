@@ -104,7 +104,6 @@ struct RunConfig {
     double polar_lib_amp;
     double srp_base_frac;
     double cd_nom;
-    int    aerostable;
     int    gravity_order;
 };
 
