@@ -9,7 +9,7 @@ daily space weather records from Environment/solar_weather_database.mat.
 import os
 import time
 import math
-import ctypes
+from datetime import datetime, timedelta
 from multiprocessing import Pool, cpu_count
 import numpy as np
 from nrlmsise00 import msise_flat
@@ -54,8 +54,8 @@ def _eval_day_slice(args):
     lon_grid = (lst_grid - ut_sec / 3600.0) * 15.0
     lon_grid = ((lon_grid + 180.0) % 360.0) - 180.0
 
-    # Vectorized C call via nrlmsise00.msise_flat
-    dt_obj = np.datetime64(f"{year:04d}-01-01T00:00:00") + np.timedelta64(doy - 1, "D") + np.timedelta64(int(ut_sec), "s")
+    # Vectorized C call via nrlmsise00.msise_flat using native Python datetime
+    dt_obj = datetime(year, 1, 1) + timedelta(days=doy - 1, seconds=float(ut_sec))
     out = msise_flat(dt_obj, alt_grid, lat_grid, lon_grid, f107a, f107, ap)
     # nrlmsise00 returns densities in cm^-3 (D[0..8]) and g/cm^3 (D[5]); convert to SI:
     # g/cm^3 * 1000 = kg/m^3; cm^-3 * 1e6 = m^-3
@@ -96,7 +96,7 @@ def build_or_load_atmo_grid(repo_root: str, jd0: float, max_years: float, dt_day
     alt_nodes = np.concatenate([
         np.linspace(80.0, 200.0, 17, endpoint=False),
         np.linspace(200.0, 500.0, 21, endpoint=False),
-        np.linspace(500.0, 850.0, 15),
+        np.linspace(500.0, 1000.0, 21),
     ])
     lat_nodes = np.linspace(-90.0, 90.0, 19)
     lst_nodes = np.linspace(0.0, 24.0, 12, endpoint=False)

@@ -51,7 +51,8 @@ def main():
         ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_float),
         ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float),
         ctypes.c_int, ctypes.POINTER(ctypes.c_double),
-        ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
     ]
 
     jd0 = datetime_to_jd(*BASE_LAUNCH_DATE)
@@ -103,7 +104,7 @@ def main():
         grid["no_grid"].ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
         0,
         out_deorbit.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        None, None, None,
+        None, None, None, None,
     )
     if rc != 0:
         raise RuntimeError(f"CUDA kernel failed with code {rc}")

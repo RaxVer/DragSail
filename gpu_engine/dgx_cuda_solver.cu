@@ -149,7 +149,7 @@ __device__ void sample_atmosphere_4d(
     double& rho_out, double& T_out, double& nO_out)
 {
     double r_mag = sqrt(r_eci[0]*r_eci[0] + r_eci[1]*r_eci[1] + r_eci[2]*r_eci[2]);
-    double alt = fmax(80.0, fmin(850.0, r_mag - RE_KM));
+    double alt = fmax(80.0, fmin(1000.0, r_mag - RE_KM));
     double lat = asin(fmax(-1.0, fmin(1.0, r_eci[2] / r_mag))) * RAD2DEG;
 
     double cG = cos(gmst), sG = sin(gmst);
@@ -386,16 +386,29 @@ __device__ void orbital_dynamics_rhs(
     double Cd_y = sentman_cd(ca_y);
     double Cd_z = sentman_cd(ca_z);
 
-    double sin2_ax = fmax(0.0, 1.0 - ca_x * ca_x);
-    double A_Cd = sin2_ax * (cfg.face_y * ca_y * Cd_y + cfg.face_z * ca_z * Cd_z);
-
+    double A_Cd = 0.0;
     double nominal_sail = fmax(0.0, y[13]);
     double rho_eff = rho * cfg.weather_mult;
-    if (nominal_sail > 0.0) {
-        double P_dyn = 0.5 * rho_eff * v_mag_m * v_mag_m;
-        double warp = fmax(0.75, 1.0 - 2.0e6 * (P_dyn / cfg.E_eff));
-        double sail_eff = nominal_sail * warp * 0.90;
-        A_Cd += sail_eff * ca_x * Cd_x;
+    if (cfg.aerostable == 0) {
+        // Secular 3-DOF isotropic tumbling mode (Cauchy theorem)
+        double A_eff_body = 2.0 * (cfg.face_x + cfg.face_y + cfg.face_z) / 4.0;
+        double Cd_avg = sentman_cd(0.5);
+        A_Cd = A_eff_body * Cd_avg;
+        if (nominal_sail > 0.0) {
+            double P_dyn = 0.5 * rho_eff * v_mag_m * v_mag_m;
+            double warp = fmax(0.75, 1.0 - 2.0e6 * (P_dyn / cfg.E_eff));
+            A_Cd += (0.5 * nominal_sail * warp * 0.90) * Cd_avg;
+        }
+    } else {
+        // High-fidelity aerostable torque-capture mode with bus wake shielding
+        double sin2_ax = fmax(0.0, 1.0 - ca_x * ca_x);
+        A_Cd = sin2_ax * (cfg.face_y * ca_y * Cd_y + cfg.face_z * ca_z * Cd_z);
+        if (nominal_sail > 0.0) {
+            double P_dyn = 0.5 * rho_eff * v_mag_m * v_mag_m;
+            double warp = fmax(0.75, 1.0 - 2.0e6 * (P_dyn / cfg.E_eff));
+            double sail_eff = nominal_sail * warp * 0.90;
+            A_Cd += sail_eff * ca_x * Cd_x;
+        }
     }
 
     double drag_factor = -0.5 * rho_eff * (A_Cd / cfg.mass) * v_mag_m; // in m/s^2 / (km/s) -> scale by 1
@@ -449,10 +462,29 @@ __device__ void orbital_dynamics_rhs(
     dydt[13] = (y[13] > 0.0) ? (cfg.atox_rate_coeff * n_O * v_mag_m) : 0.0;
 }
 
+__device__ double compute_aeff_now(double t, const double y[14], const RunConfig& cfg, const AtmoGridMeta& grid) {
+    double jd = cfg.jd0 + t / 86400.0;
+    double gmst = compute_gmst(jd);
+    double r_S[3];
+    compute_solar_pos(jd, r_S);
+    double rho, T_atm, n_O;
+    sample_atmosphere_4d(grid, jd, y, gmst, rho, T_atm, n_O);
+    double v_rel[3] = {y[3] + OMEGA_Z * y[1], y[4] - OMEGA_Z * y[0], y[5]};
+    double v_mag_m = sqrt(v_rel[0]*v_rel[0] + v_rel[1]*v_rel[1] + v_rel[2]*v_rel[2]) * 1000.0;
+    double P_dyn = 0.5 * (rho * cfg.weather_mult) * v_mag_m * v_mag_m;
+    double warp = fmax(0.75, 1.0 - 2.0e6 * (P_dyn / cfg.E_eff));
+    double cos_a = 0.5;
+    if (cfg.aerostable != 0) {
+        double R_b2e[9];
+        get_attitude_dcm(y, cfg, rho, r_S, jd, R_b2e, cos_a);
+    }
+    return fmax(0.0, y[13]) * warp * 0.90 * cos_a;
+}
+
 __global__ void rkf45_batch_kernel(
     int n_runs, const RunConfig* configs, AtmoGridMeta grid,
     int n_samples, double* out_deorbit_years,
-    double* out_t_years, double* out_alt_km, double* out_area_m2)
+    double* out_t_years, double* out_alt_km, double* out_area_m2, double* out_aeff_m2)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= n_runs) return;
@@ -484,12 +516,13 @@ __global__ void rkf45_batch_kernel(
     double y_in[14];
     double crash_r2 = (RE_KM + 100.0) * (RE_KM + 100.0);
 
-    double sample_dt = cfg.tf_sec / (double)(n_samples - 1);
+    double sample_dt = (n_samples > 1) ? (cfg.tf_sec / (double)(n_samples - 1)) : cfg.tf_sec;
     int next_sample = 0;
     if (out_t_years && n_samples > 0) {
         out_t_years[idx * n_samples] = 0.0;
         out_alt_km[idx * n_samples]  = sqrt(y[0]*y[0]+y[1]*y[1]+y[2]*y[2]) - RE_KM;
         out_area_m2[idx * n_samples] = y[13];
+        out_aeff_m2[idx * n_samples] = compute_aeff_now(0.0, y, cfg, grid);
         next_sample = 1;
     }
 
@@ -529,6 +562,7 @@ __global__ void rkf45_batch_kernel(
                 out_t_years[idx * n_samples + next_sample] = t / (365.25 * 86400.0);
                 out_alt_km[idx * n_samples + next_sample]  = sqrt(r2) - RE_KM;
                 out_area_m2[idx * n_samples + next_sample] = y[13];
+                out_aeff_m2[idx * n_samples + next_sample] = compute_aeff_now(t, y, cfg, grid);
                 next_sample++;
             }
             if (r2 < crash_r2) break;
@@ -539,12 +573,14 @@ __global__ void rkf45_batch_kernel(
 
     out_deorbit_years[idx] = t / (365.25 * 86400.0);
     if (out_t_years) {
-        double final_alt = sqrt(y[0]*y[0]+y[1]*y[1]+y[2]*y[2]) - RE_KM;
-        double final_t   = t / (365.25 * 86400.0);
+        double final_alt  = sqrt(y[0]*y[0]+y[1]*y[1]+y[2]*y[2]) - RE_KM;
+        double final_t    = t / (365.25 * 86400.0);
+        double final_aeff = compute_aeff_now(t, y, cfg, grid);
         while (next_sample < n_samples) {
             out_t_years[idx * n_samples + next_sample] = final_t;
             out_alt_km[idx * n_samples + next_sample]  = final_alt;
             out_area_m2[idx * n_samples + next_sample] = y[13];
+            out_aeff_m2[idx * n_samples + next_sample] = final_aeff;
             next_sample++;
         }
     }
@@ -557,12 +593,12 @@ extern "C" int launch_rkf45_batch(
     const double* h_alt_nodes, const float* h_rho_grid,
     const float* h_temp_grid, const float* h_no_grid,
     int n_samples, double* h_out_deorbit,
-    double* h_out_t, double* h_out_alt, double* h_out_area)
+    double* h_out_t, double* h_out_alt, double* h_out_area, double* h_out_aeff)
 {
     RunConfig* d_configs = nullptr;
     double* d_alt_nodes = nullptr;
     float *d_rho = nullptr, *d_temp = nullptr, *d_no = nullptr;
-    double *d_deorbit = nullptr, *d_t = nullptr, *d_alt = nullptr, *d_area = nullptr;
+    double *d_deorbit = nullptr, *d_t = nullptr, *d_alt = nullptr, *d_area = nullptr, *d_aeff = nullptr;
 
     size_t grid_elems = (size_t)n_days * n_alt * n_lat * n_lst;
     cudaMalloc(&d_configs, n_runs * sizeof(RunConfig));
@@ -583,13 +619,17 @@ extern "C" int launch_rkf45_batch(
         cudaMalloc(&d_t, s_bytes);
         cudaMalloc(&d_alt, s_bytes);
         cudaMalloc(&d_area, s_bytes);
+        cudaMalloc(&d_aeff, s_bytes);
     }
 
     AtmoGridMeta grid = {n_days, n_alt, n_lat, n_lst, grid_jd0, dt_days, d_alt_nodes, d_rho, d_temp, d_no};
     int block = 128;
     int blocks = (n_runs + block - 1) / block;
-    rkf45_batch_kernel<<<blocks, block>>>(n_runs, d_configs, grid, n_samples, d_deorbit, d_t, d_alt, d_area);
+    rkf45_batch_kernel<<<blocks, block>>>(n_runs, d_configs, grid, n_samples, d_deorbit, d_t, d_alt, d_area, d_aeff);
     cudaError_t err = cudaDeviceSynchronize();
+    if (err != cudaSuccess) {
+        fprintf(stderr, "[CUDA ERROR] %s\n", cudaGetErrorString(err));
+    }
 
     cudaMemcpy(h_out_deorbit, d_deorbit, n_runs * sizeof(double), cudaMemcpyDeviceToHost);
     if (d_t) {
@@ -597,7 +637,8 @@ extern "C" int launch_rkf45_batch(
         cudaMemcpy(h_out_t, d_t, s_bytes, cudaMemcpyDeviceToHost);
         cudaMemcpy(h_out_alt, d_alt, s_bytes, cudaMemcpyDeviceToHost);
         cudaMemcpy(h_out_area, d_area, s_bytes, cudaMemcpyDeviceToHost);
-        cudaFree(d_t); cudaFree(d_alt); cudaFree(d_area);
+        cudaMemcpy(h_out_aeff, d_aeff, s_bytes, cudaMemcpyDeviceToHost);
+        cudaFree(d_t); cudaFree(d_alt); cudaFree(d_area); cudaFree(d_aeff);
     }
 
     cudaFree(d_configs); cudaFree(d_alt_nodes);

@@ -98,7 +98,8 @@ def main():
         ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_float),
         ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float),
         ctypes.c_int, ctypes.POINTER(ctypes.c_double),
-        ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
     ]
 
     jd0 = datetime_to_jd(*BASE_LAUNCH_DATE)
@@ -147,6 +148,7 @@ def main():
     out_t = np.zeros((N_RUNS, N_SAMPLES_PLOT), dtype=np.float64)
     out_alt = np.zeros((N_RUNS, N_SAMPLES_PLOT), dtype=np.float64)
     out_area = np.zeros((N_RUNS, N_SAMPLES_PLOT), dtype=np.float64)
+    out_aeff = np.zeros((N_RUNS, N_SAMPLES_PLOT), dtype=np.float64)
 
     print(f"[DGX H100] Launching {N_RUNS} simultaneous 14-DOF RKF45 trajectories (tol={RKF_TOLERANCE:.0e})...")
     t_start = time.time()
@@ -163,6 +165,7 @@ def main():
         out_t.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         out_alt.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         out_area.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        out_aeff.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
     )
     elapsed = time.time() - t_start
     if rc != 0:
@@ -189,8 +192,9 @@ def main():
         "Deorbit_Time_Days": out_deorbit * 365.25,
     })
     df.to_csv(prefix + "_Summary.csv", index=False)
-    np.savez(prefix + "_Results.npz", deorbit_years=out_deorbit, t=out_t, alt=out_alt, area=out_area)
+    np.savez(prefix + "_Results.npz", deorbit_years=out_deorbit, t=out_t, alt=out_alt, area=out_area, aeff=out_aeff)
 
+    # 1. Altitude Decay Spaghetti Plot (300 DPI)
     fig, ax = plt.subplots(figsize=(9, 6), dpi=300)
     for i in range(N_RUNS):
         ax.plot(out_t[i], out_alt[i], color="blue", alpha=0.25, linewidth=0.7)
@@ -200,7 +204,24 @@ def main():
     ax.grid(True, alpha=0.3)
     fig.savefig(prefix + "_Altitude.png", bbox_inches="tight", dpi=300)
     plt.close(fig)
-    print(f"[DGX OUTPUT] Saved CSV, NPZ, and 300-DPI figure to {out_dir}")
+
+    # 2. Dual-Panel Membrane Health (ATOX) & Effective Drag Area (A_eff) Plot (300 DPI)
+    fig2, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 5.5), dpi=300)
+    for i in range(N_RUNS):
+        ax1.plot(out_t[i], out_area[i], color="#d91a1a", alpha=0.30, linewidth=0.7)
+        ax2.plot(out_t[i], out_aeff[i], color="#008c40", alpha=0.30, linewidth=0.7)
+    ax1.set_title(f"Physical Membrane Health (ATOX Erosion)\n({BASE_SATELLITE}, {BASE_MATERIAL}, {int(round(BASE_ALTITUDE))} km)")
+    ax1.set_xlabel("Time (Years)")
+    ax1.set_ylabel("Un-eroded Membrane Area (m$^2$)")
+    ax1.grid(True, alpha=0.3)
+
+    ax2.set_title(f"Attitude-Projected Effective Drag Area ($A_{{eff}}$)\n({BASE_SATELLITE} - First-Principles Torque Capture)")
+    ax2.set_xlabel("Time (Years)")
+    ax2.set_ylabel("Effective Projected Drag Area (m$^2$)")
+    ax2.grid(True, alpha=0.3)
+    fig2.savefig(prefix + "_Area.png", bbox_inches="tight", dpi=300)
+    plt.close(fig2)
+    print(f"[DGX OUTPUT] Saved CSV, NPZ, _Altitude.png, and dual-panel _Area.png to {out_dir}")
 
 
 if __name__ == "__main__":
