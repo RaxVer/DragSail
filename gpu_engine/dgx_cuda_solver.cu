@@ -721,8 +721,23 @@ extern "C" int launch_rkf45_batch(
     }
 
     AtmoGridMeta grid = {n_days, n_alt, n_lat, n_lst, grid_jd0, dt_days, d_alt_nodes, d_rho, d_temp, d_no};
-    int block = 128;
+
+    // Dynamically query H100 SM count and saturate ALL SMs (default 60 SMs on MIG 40GB)
+    cudaDeviceProp prop;
+    int num_sms = 60;
+    if (cudaGetDeviceProperties(&prop, 0) == cudaSuccess && prop.multiProcessorCount > 0) {
+        num_sms = prop.multiProcessorCount;
+    }
+    int block = (n_runs <= num_sms * 32) ? 32 : ((n_runs <= num_sms * 64) ? 64 : 128);
     int blocks = (n_runs + block - 1) / block;
+    int active_sms = (blocks < num_sms) ? blocks : num_sms;
+    fprintf(stdout, "[H100 LAUNCH] %d runs | %d blocks x %d threads/block | %d / %d SMs active (%.1f%% SM occupancy)\n",
+            n_runs, blocks, block, active_sms, num_sms, 100.0 * active_sms / (double)num_sms);
+    fflush(stdout);
+
+    // Maximize L1 cache per SM for 4D NRLMSISE-00 tensor reads
+    cudaFuncSetCacheConfig(rkf45_batch_kernel, cudaFuncCachePreferL1);
+
     rkf45_batch_kernel<<<blocks, block>>>(n_runs, d_configs, grid, n_samples, d_deorbit, d_t, d_alt, d_area, d_aeff);
     cudaError_t err = cudaDeviceSynchronize();
     if (err != cudaSuccess) {
