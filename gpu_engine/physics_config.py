@@ -107,17 +107,34 @@ def datetime_to_jd(year: int, month: int, day: int) -> float:
 
 
 def load_noaa_solar_database(repo_root: str):
-    """Loads Environment/solar_weather_database.mat directly into contiguous float64 arrays."""
+    """
+    Loads Environment/solar_weather_database.mat directly into contiguous float64 arrays.
+    Filters transient X-class solar microwave flare bursts (e.g. 2011-03-07 F10.7 = 938.6 SFU)
+    where F10.7 > 350 SFU AND F10.7 > 2.0 * F10.7A, because NRLMSISE-00 expects the non-flaring
+    daily solar EUV proxy rather than a single-day 2800 MHz radio burst. Genuine Solar Cycle 19
+    peaks (F10.7 ~ 355-383 SFU with F10.7A ~ 268 SFU) are preserved untouched.
+    """
     mat_path = os.path.join(repo_root, "Environment", "solar_weather_database.mat")
     if not os.path.exists(mat_path):
         raise FileNotFoundError(f"Space weather database not found at: {mat_path}")
     raw = sio.loadmat(mat_path, simplify_cells=True)
     db = raw["solar_database"]
+    jd = np.asarray(db["jd"], dtype=np.float64).ravel()
+    f107 = np.asarray(db["F107_nominal"], dtype=np.float64).ravel().copy()
+    f107a = np.asarray(db["F107A_nominal"], dtype=np.float64).ravel().copy()
+    ap = np.asarray(db["Ap_nominal"], dtype=np.float64).ravel().copy()
+
+    burst_mask = np.isfinite(f107) & np.isfinite(f107a) & (f107 > 350.0) & (f107 > 2.0 * f107a)
+    if np.any(burst_mask):
+        valid = np.isfinite(f107) & (~burst_mask)
+        f107[burst_mask] = np.interp(jd[burst_mask], jd[valid], f107[valid])
+        print(f"[NOAA FILTER] Interpolated across {int(burst_mask.sum())} transient F10.7 microwave flare bursts (>350 SFU & >2x F10.7A).")
+
     return {
-        "jd": np.asarray(db["jd"], dtype=np.float64).ravel(),
-        "f107": np.asarray(db["F107_nominal"], dtype=np.float64).ravel(),
-        "f107a": np.asarray(db["F107A_nominal"], dtype=np.float64).ravel(),
-        "ap": np.asarray(db["Ap_nominal"], dtype=np.float64).ravel(),
+        "jd": jd,
+        "f107": f107,
+        "f107a": f107a,
+        "ap": ap,
     }
 
 
