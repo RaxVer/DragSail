@@ -259,7 +259,9 @@ def main():
     print(f"95% Confidence Bounds   : {np.percentile(out_deorbit, 2.5):.6f} to {np.percentile(out_deorbit, 97.5):.6f} years")
     print(f"Flight Benchmark Ref    : {ref_yrs:.6f} years ({ACTUAL_FLIGHT_DAYS:.2f} days)")
     print(f"Signed Benchmark Err    : {(mean_yrs - ref_yrs)*365.25:+.2f} days ({err_pct:+.3f}%)")
-    print(f"Initial A_eff -> Mean   : {out_aeff[0, 0]:.3f} m^2 -> {np.mean(out_aeff[0]):.3f} m^2 (Peak {np.max(out_aeff[0]):.3f} m^2)")
+    active_mask = out_alt[0] > 100.0
+    aeff_active = out_aeff[0][active_mask] if np.any(active_mask) else out_aeff[0]
+    print(f"Initial A_eff -> Mean   : {out_aeff[0, 0]:.3f} m^2 -> {np.mean(aeff_active):.3f} m^2 (Peak {np.max(aeff_active):.3f} m^2, above 100 km)")
     print(f"Final Sail Area (ATOX)  : {out_area[0, -1]:.6f} m^2")
     print("=" * 68)
 
