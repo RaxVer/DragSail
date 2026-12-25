@@ -78,9 +78,10 @@ def _eval_day_slice(args):
             idx_rho = int(V.MASS_DENSITY)
             idx_temp = int(V.TEMPERATURE)
             idx_o = int(V.O)
+            idx_anom_o = int(V.ANOMALOUS_O) if hasattr(V, "ANOMALOUS_O") else int(V.ANOMALOUS_OXYGEN)
             sp_indices = [
                 int(V.N2), int(V.O2), int(V.O), int(V.HE),
-                int(V.H), int(V.AR), int(V.N), int(V.ANOMALOUS_OXYGEN),
+                int(V.H), int(V.AR), int(V.N), idx_anom_o,
             ]
             if hasattr(V, "NO") and int(V.NO) < out.shape[-1]:
                 sp_indices.append(int(V.NO))
