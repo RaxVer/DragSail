@@ -44,8 +44,8 @@ MISSIONS = [
     },
     {
         "name": "InflateSail (Surrey/QB50)",
-        "sat": "3U", "mass": 3.20, "area": 10.0, "material": "Kapton",
-        "alt_km": 505.0, "inc_deg": 97.44,
+        "sat": "3U", "mass": 3.20, "area": 10.0, "material": "PEN",
+        "alt_km": 505.0, "inc_deg": 97.44, "r_cp": 1.0,
         "deploy_date": (2017, 6, 23), "grid_date": (2017, 5, 4),   # Reuses cached May 2017 7-yr grid!
         "grid_years": 7.0, "max_years": 2.0,
         "actual_days": 72.0, "mode": "aerostable",
@@ -56,7 +56,7 @@ MISSIONS = [
         "alt_km": 650.0, "inc_deg": 72.00,
         "deploy_date": (2011, 1, 20), "grid_date": (2011, 1, 20),
         "grid_years": 1.5, "max_years": 1.5,
-        "actual_days": 240.0, "mode": "tumbling",
+        "actual_days": 240.0, "mode": "aerostable",
     },
 ]
 # =========================================================================

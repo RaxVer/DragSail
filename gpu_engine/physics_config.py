@@ -65,6 +65,14 @@ MATERIAL_PROFILES = {
         "uv_darkening": 0.05,
         "atox_yield": 0.3e-24,
     },
+    "pen": {
+        "name": "PEN (Polyethylene Naphthalate)",
+        "density": 1360.0,
+        "thickness": 12.0e-6,
+        "youngs_modulus": 5.2e9,
+        "uv_darkening": 0.05,
+        "atox_yield": 3.0e-24,
+    },
 }
 
 

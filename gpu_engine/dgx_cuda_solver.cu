@@ -496,24 +496,13 @@ __device__ void orbital_dynamics_rhs(
     double A_Cd = 0.0;
     double nominal_sail = fmax(0.0, y[13]);
     double rho_eff = rho * cfg.weather_mult;
-    if (cfg.aerostable == 0) {
-        double A_eff_body = 2.0 * (cfg.face_x + cfg.face_y + cfg.face_z) / 4.0;
-        double Cd_avg = sentman_cd(0.5);
-        A_Cd = A_eff_body * Cd_avg;
-        if (nominal_sail > 0.0) {
-            double P_dyn = 0.5 * rho_eff * v_mag_m * v_mag_m;
-            double warp = fmax(0.75, 1.0 - cfg.k_warp * (P_dyn / cfg.E_eff));
-            A_Cd += (0.5 * nominal_sail * warp * cfg.dihedral_factor) * Cd_avg;
-        }
-    } else {
-        double sin2_ax = fmax(0.0, 1.0 - ca_x * ca_x);
-        A_Cd = sin2_ax * (cfg.face_y * ca_y * Cd_y + cfg.face_z * ca_z * Cd_z);
-        if (nominal_sail > 0.0) {
-            double P_dyn = 0.5 * rho_eff * v_mag_m * v_mag_m;
-            double warp = fmax(0.75, 1.0 - cfg.k_warp * (P_dyn / cfg.E_eff));
-            double sail_eff = nominal_sail * warp * cfg.dihedral_factor;
-            A_Cd += sail_eff * ca_x * Cd_x;
-        }
+    double sin2_ax = fmax(0.0, 1.0 - ca_x * ca_x);
+    A_Cd = sin2_ax * (cfg.face_y * ca_y * Cd_y + cfg.face_z * ca_z * Cd_z);
+    if (nominal_sail > 0.0) {
+        double P_dyn = 0.5 * rho_eff * v_mag_m * v_mag_m;
+        double warp = fmax(0.75, 1.0 - cfg.k_warp * (P_dyn / cfg.E_eff));
+        double sail_eff = nominal_sail * warp * cfg.dihedral_factor;
+        A_Cd += sail_eff * ca_x * Cd_x;
     }
 
     double drag_factor = -0.5 * rho_eff * (A_Cd / cfg.mass) * v_mag_m;
@@ -579,10 +568,8 @@ __device__ double compute_aeff_now(double t, const double y[14], const RunConfig
     double P_dyn = 0.5 * (rho * cfg.weather_mult) * v_mag_m * v_mag_m;
     double warp = fmax(0.75, 1.0 - cfg.k_warp * (P_dyn / cfg.E_eff));
     double cos_a = 0.5;
-    if (cfg.aerostable != 0) {
-        double R_b2e[9];
-        get_attitude_dcm(y, cfg, rho, r_S, jd, R_b2e, cos_a);
-    }
+    double R_b2e[9];
+    get_attitude_dcm(y, cfg, rho, r_S, jd, R_b2e, cos_a);
     return fmax(0.0, y[13]) * warp * cfg.dihedral_factor * cos_a;
 }
 

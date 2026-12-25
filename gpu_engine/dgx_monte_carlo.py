@@ -34,9 +34,8 @@ BASE_INCLINATION     = 98.2             # Orbital inclination (deg)
 BASE_SATELLITE       = "3U"             # Form factor: "1U", "3U", "6U", "12U"
 BASE_MASS            = 3.75             # Total satellite mass (kg)
 BASE_AREA            = 4.0              # Deployed drag sail area (m^2)
-BASE_MATERIAL        = "Kapton"         # Material: "Kapton", "Mylar", "CP1", "Teflon"
+BASE_MATERIAL        = "Kapton"         # Material: "Kapton", "Mylar", "CP1", "Teflon", "PEN"
 BASE_FILM_THICK_M    = None             # Override thickness (m), or None for material default
-BASE_ATTITUDE_MODE   = "aerostable"     # "aerostable" or "tumbling"
 BASE_LAUNCH_DATE     = (2017, 5, 4)     # Deployment epoch (Year, Month, Day) UTC
 MAX_DURATION_YEARS   = 7.0              # Maximum simulation window (years)
 BASE_GRAVITY_ORDER   = 10               # Full EGM96 degree & order (2..10)
@@ -179,7 +178,7 @@ def main():
         c.polar_lib_amp = BASE_POLAR_LIB_AMP
         c.srp_base_frac = BASE_SRP_BASE_FRAC
         c.cd_nom = BASE_CD_NOM
-        c.aerostable = 1 if BASE_ATTITUDE_MODE.lower() == "aerostable" else 0
+        c.aerostable = 1
         c.gravity_order = BASE_GRAVITY_ORDER
 
     out_deorbit = np.zeros(N_RUNS, dtype=np.float64)
