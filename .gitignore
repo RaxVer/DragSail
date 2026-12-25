@@ -20,3 +20,8 @@ Simulation_Data_*.csv
 Thumbs.db
 desktop.ini
 *.swp
+
+# DGX GPU Engine Cache & Compiled Binaries
+gpu_engine/cache/
+gpu_engine/*.so
+gpu_engine/results/*.npz
