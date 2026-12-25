@@ -2,12 +2,13 @@
 dgx_validate_3missions.py
 =========================
 Scientific 3-Mission On-Orbit Flight Validation Suite (ZERO mission-specific hacks).
-Tests the EXACT same 14-DOF H100 CUDA engine (full 10x10 EGM96, tol=1e-10,
-exact NOAA daily space weather, native NRLMSISE-00 n_O) against 3 real LEO
-drag-sail flight missions:
-  1. CanX-7      (UTIAS-SFL)      : 3U, 3.75 kg,  4.0 m^2, 689.0 km, 98.20 deg, 2017-05-04 -> 1813 days (4.964 yr)
-  2. InflateSail (Surrey / QB50)  : 3U, 3.20 kg, 10.0 m^2, 505.0 km, 97.44 deg, 2017-06-23 ->   72 days (0.197 yr)
-  3. NanoSail-D2 (NASA MSFC/ARC)  : 3U, 4.20 kg, 10.0 m^2, 650.0 km, 72.00 deg, 2011-01-20 ->  240 days (0.657 yr)
+Tests the EXACT same First-Principles Coupled 14-DOF H100 CUDA engine (full 10x10 EGM96,
+Bowring WGS-84 geodetic altitude, 4-channel multi-species NRLMSISE-00, coupled 6-DOF
+Quaternion + Newton-Euler rotational dynamics, 3D Sentman FMF, McInnes optical SRP)
+against 3 real LEO drag-sail flight missions:
+  1. CanX-7      (UTIAS-SFL)      : 3U, 3.75 kg,  4.0 m^2 Kapton, 689.0 km, 98.20 deg, 2017-05-04 -> 1813 days
+  2. InflateSail (Surrey / QB50)  : 3U, 3.20 kg, 10.0 m^2 PEN,    505.0 km, 97.44 deg, 2017-06-23 ->   72 days
+  3. NanoSail-D2 (NASA MSFC/ARC)  : 3U, 4.20 kg, 10.0 m^2 CP1,    650.0 km, 72.00 deg, 2011-01-20 ->  240 days
 """
 
 import os
@@ -19,24 +20,38 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from physics_config import RE_KM, MU_KM3_S2, J2, datetime_to_jd, get_spacecraft_params
+from physics_config import (
+    RE_KM, MU_KM3_S2, J2, datetime_to_jd,
+    get_spacecraft_params, compute_initial_attitude_quat,
+)
 from atmo_grid_builder import build_or_load_atmo_grid
-from dgx_monte_carlo import RunConfig, compile_cuda_if_needed
+from dgx_monte_carlo import RunConfig, compile_cuda_if_needed, bind_cuda_library
 
 # =========================================================================
 # 3-MISSION VALIDATION CONFIGURATION HEADER (ZERO SIGMA — DETERMINISTIC)
 # =========================================================================
-N_RUNS_PER_MISSION = 100       # 100 deterministic threads per mission
-BASE_GRAVITY_ORDER = 10        # Full 10x10 EGM96
-RKF_TOLERANCE      = 1e-10     # Supercomputer FP64 precision
-GRID_DT_DAYS       = 1.0
-GRID_N_LAT         = 37
-GRID_N_LST         = 24
+N_RUNS_PER_MISSION  = 100
+BASE_GRAVITY_ORDER  = 10
+RKF_TOLERANCE       = 1e-10
+GRID_DT_DAYS        = 1.0
+GRID_N_LAT          = 37
+GRID_N_LST          = 24
+
+# Uniform First-Principles Structural & Deployment Defaults Across All Missions
+BASE_SAIL_CANT_DEG  = 5.0
+BASE_CREASE_FACTOR  = 0.94
+BASE_QUAD_ASYM      = 0.01
+BASE_K_WARP         = 2.0e6
+BASE_ALPHA_ACC      = 0.93
+BASE_K_EDDY         = 20.0
+BASE_C_STRUCT       = 1.0e-7
+BASE_INIT_EULER_DEG = (35.0, -25.0, 15.0)
+BASE_W0_DEG_S       = (1.2, -0.9, 0.7)
 
 MISSIONS = [
     {
         "name": "CanX-7 (UTIAS-SFL)",
-        "sat": "3U", "mass": 3.75, "area": 4.0, "material": "Kapton",
+        "sat": "3U", "mass": 3.75, "area": 4.0, "material": "Kapton", "r_cp": 0.17,
         "alt_km": 689.0, "inc_deg": 98.20,
         "deploy_date": (2017, 5, 4), "grid_date": (2017, 5, 4),
         "grid_years": 7.0, "max_years": 7.0,
@@ -44,15 +59,16 @@ MISSIONS = [
     },
     {
         "name": "InflateSail (Surrey/QB50)",
-        "sat": "3U", "mass": 3.20, "area": 10.0, "material": "PEN",
-        "alt_km": 505.0, "inc_deg": 97.44, "r_cp": 1.0,
-        "deploy_date": (2017, 6, 23), "grid_date": (2017, 5, 4),   # Reuses cached May 2017 7-yr grid!
-        "grid_years": 7.0, "max_years": 2.0,
+        "sat": "3U", "mass": 3.20, "area": 10.0, "material": "PEN", "r_cp": 1.00,
+        "alt_km": 505.0, "inc_deg": 97.44,
+        "deploy_date": (2017, 6, 23), "grid_date": (2017, 5, 4),
+        "grid_years": 7.0, "max_years": 1.0,
         "actual_days": 72.0,
     },
     {
         "name": "NanoSail-D2 (NASA MSFC/ARC)",
-        "sat": "3U", "mass": 4.20, "area": 10.0, "material": "CP1",
+        "sat": "3U", "mass": 4.20, "area": 10.0, "material": "CP1", "r_cp": 0.17,
+        "film_thick_m": 7.5e-6,
         "alt_km": 650.0, "inc_deg": 72.00,
         "deploy_date": (2011, 1, 20), "grid_date": (2011, 1, 20),
         "grid_years": 1.5, "max_years": 1.5,
@@ -66,24 +82,12 @@ def main():
     gpu_dir = os.path.dirname(os.path.abspath(__file__))
     repo_root = os.path.dirname(gpu_dir)
     so_path = compile_cuda_if_needed(gpu_dir)
-
-    lib = ctypes.CDLL(so_path)
-    lib.launch_rkf45_batch.restype = ctypes.c_int
-    lib.launch_rkf45_batch.argtypes = [
-        ctypes.c_int, ctypes.POINTER(RunConfig),
-        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-        ctypes.c_double, ctypes.c_double,
-        ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_float),
-        ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float),
-        ctypes.c_int, ctypes.POINTER(ctypes.c_double),
-        ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
-        ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
-    ]
+    lib = bind_cuda_library(so_path)
 
     results = []
-    print("=" * 82)
-    print("3-MISSION REAL ON-ORBIT DETERMINISTIC VALIDATION SUITE (NVIDIA H100, tol=1e-10)")
-    print("=" * 82)
+    print("=" * 84)
+    print("3-MISSION COUPLED 14-DOF ON-ORBIT VALIDATION SUITE (NVIDIA H100, tol=1e-10)")
+    print("=" * 84)
 
     for m in MISSIONS:
         grid_jd0 = datetime_to_jd(*m["grid_date"])
@@ -92,40 +96,57 @@ def main():
             repo_root, grid_jd0, m["grid_years"],
             dt_days=GRID_DT_DAYS, n_lat=GRID_N_LAT, n_lst=GRID_N_LST
         )
-        sc = get_spacecraft_params(m["sat"], m["mass"], m["area"], m["material"])
+        r_cp = m.get("r_cp", 0.17)
+        sc = get_spacecraft_params(
+            m["sat"], m["mass"], m["area"], m["material"],
+            r_cp_m=r_cp, film_thick_override=m.get("film_thick_m")
+        )
         inc = math.radians(m["inc_deg"])
         r_eq = RE_KM + m["alt_km"]
-        v_mag = math.sqrt(MU_KM3_S2 / r_eq) * (1.0 + 0.398 * J2 * ((RE_KM / r_eq) ** 2) * (math.sin(inc) ** 2))
+        v_mag = math.sqrt(MU_KM3_S2 / r_eq) * (
+            1.0 + 0.75 * J2 * ((RE_KM / r_eq) ** 2) * (1.0 - 0.5 * (math.sin(inc) ** 2))
+        )
+        r0_vec = (r_eq, 0.0, 0.0)
+        v0_vec = (0.0, v_mag * math.cos(inc), v_mag * math.sin(inc))
+        q0_vec = compute_initial_attitude_quat(r0_vec, v0_vec, BASE_INIT_EULER_DEG)
 
         configs = (RunConfig * N_RUNS_PER_MISSION)()
         for i in range(N_RUNS_PER_MISSION):
             c = configs[i]
-            c.r0[0], c.r0[1], c.r0[2] = r_eq, 0.0, 0.0
-            c.v0[0], c.v0[1], c.v0[2] = 0.0, v_mag * math.cos(inc), v_mag * math.sin(inc)
+            c.r0[0], c.r0[1], c.r0[2] = r0_vec
+            c.v0[0], c.v0[1], c.v0[2] = v0_vec
+            c.q0[0], c.q0[1], c.q0[2], c.q0[3] = q0_vec[0], q0_vec[1], q0_vec[2], q0_vec[3]
+            c.w0[0] = math.radians(BASE_W0_DEG_S[0])
+            c.w0[1] = math.radians(BASE_W0_DEG_S[1])
+            c.w0[2] = math.radians(BASE_W0_DEG_S[2])
             c.jd0 = deploy_jd0
             c.tf_sec = m["max_years"] * 365.25 * 86400.0
             c.tol = RKF_TOLERANCE
             c.mass = sc["mass"]
-            c.dI_gg = sc["dI_gg"]
+            c.I_xx, c.I_yy, c.I_zz = sc["I_xx"], sc["I_yy"], sc["I_zz"]
+            c.x_bus = sc["x_bus"]
             c.face_x, c.face_y, c.face_z = sc["face_x"], sc["face_y"], sc["face_z"]
-            c.Cr = sc["Cr"]
             c.sail_area0 = sc["sail_area"]
             c.E_eff = sc["E_mod"]
+            c.rho_spec = sc["rho_spec"]
+            c.rho_diff = sc["rho_diff"]
+            c.trans = sc["trans"]
             c.uv_darkening = sc["uv_darkening"]
             c.atox_rate_coeff = -sc["sail_area"] * (1e-6 * sc["atox_yield"] / sc["thickness"])
             c.weather_mult = 1.0
             c.m_dipole = 0.08 * (sc["mass"] / 3.75)
-            c.r_cp = m.get("r_cp", 0.17)
-            c.dihedral_factor = m.get("dihedral_factor", 0.90)
-            c.k_warp = 2.0e6
-            c.tau_capture_mult = 3.0
-            c.polar_lib_amp = 0.11
-            c.srp_base_frac = 0.40
-            c.cd_nom = 2.2
+            c.r_cp = r_cp
+            c.sail_cant_rad = math.radians(BASE_SAIL_CANT_DEG)
+            c.crease_factor = BASE_CREASE_FACTOR
+            c.quad_asym = BASE_QUAD_ASYM
+            c.k_warp = BASE_K_WARP
+            c.alpha_acc = BASE_ALPHA_ACC
+            c.k_eddy = BASE_K_EDDY
+            c.c_struct = BASE_C_STRUCT
             c.gravity_order = BASE_GRAVITY_ORDER
 
         out_deorbit = np.zeros(N_RUNS_PER_MISSION, dtype=np.float64)
-        print(f"\n[VALIDATING] {m['name']} ({m['alt_km']} km, {m['area']} m^2, {m['mass']} kg)...")
+        print(f"\n[VALIDATING] {m['name']} ({m['alt_km']} km, {m['area']} m^2, {m['mass']} kg, I=[{sc['I_xx']:.3f},{sc['I_yy']:.3f}])...")
         t0 = time.time()
         rc = lib.launch_rkf45_batch(
             N_RUNS_PER_MISSION, configs,
@@ -135,6 +156,7 @@ def main():
             grid["rho_grid"].ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
             grid["temp_grid"].ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
             grid["no_grid"].ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            grid["rspec_grid"].ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
             0, out_deorbit.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             None, None, None, None,
         )
@@ -168,9 +190,9 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
     csv_path = os.path.join(out_dir, "H100_3Mission_Flight_Validation.csv")
     df.to_csv(csv_path, index=False)
-    print("\n" + "=" * 82)
+    print("\n" + "=" * 84)
     print(df.to_string(index=False))
-    print("=" * 82)
+    print("=" * 84)
     print(f"Saved: {csv_path}")
 
 

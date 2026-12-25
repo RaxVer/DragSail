@@ -1,10 +1,10 @@
 """
 dgx_super_sweep.py
 ==================
-MAXIMUM H100 SATURATION SWEEP (ALL 60 SMs ACTIVE).
-Evaluates 2,400+ simultaneous 14-DOF RKF45 trajectories across:
+MAXIMUM H100 SATURATION SWEEP (ALL 60 SMs ACTIVE — COUPLED 14-DOF NEWTON-EULER).
+Evaluates 1,500+ simultaneous coupled 14-DOF RKF45 trajectories across:
   - 4 CubeSat form factors (1U, 3U, 6U, 12U)
-  - 4 Sail materials (Kapton, Mylar, CP1, Teflon)
+  - 5 Sail materials (Kapton, Mylar, CP1, Teflon, PEN)
   - 5 Sail areas (1.0, 2.0, 4.0, 6.0, 10.0 m^2)
   - 15 Initial altitudes (450 to 870 km, 30 km steps)
 Generates the complete FCC 5-Year Regulatory Compliance Atlas for the research paper.
@@ -22,25 +22,39 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from physics_config import RE_KM, MU_KM3_S2, J2, datetime_to_jd, get_spacecraft_params
+from physics_config import (
+    RE_KM, MU_KM3_S2, J2, datetime_to_jd,
+    get_spacecraft_params, compute_initial_attitude_quat,
+)
 from atmo_grid_builder import build_or_load_atmo_grid
-from dgx_monte_carlo import RunConfig, compile_cuda_if_needed
+from dgx_monte_carlo import RunConfig, compile_cuda_if_needed, bind_cuda_library
 
 # =========================================================================
 # 1. FULL H100 SUPER-SWEEP CONFIGURATION HEADER (EDITABLE — ZERO LIMITERS)
 # =========================================================================
-SATELLITES         = ["1U", "3U", "6U", "12U"]
-MATERIALS          = ["Kapton", "Mylar", "CP1", "Teflon", "PEN"]
-SAIL_AREAS_M2      = [1.0, 2.0, 4.0, 6.0, 10.0]
-ALTITUDES_KM       = [450.0 + 30.0 * k for k in range(15)]   # 450..870 km
-BASE_INCLINATION   = 98.2                                     # deg (SSO)
-BASE_LAUNCH_DATE   = (2017, 5, 4)                             # Reuses cached May 2017 HD grid!
-MAX_DURATION_YEARS = 7.0                                      # Reuses cached 7-yr HD grid instantly!
-BASE_GRAVITY_ORDER = 10                                       # Full 10x10 EGM96
-RKF_TOLERANCE      = 1e-10                                    # Supercomputer FP64 precision
-GRID_DT_DAYS       = 1.0
-GRID_N_LAT         = 37
-GRID_N_LST         = 24
+SATELLITES          = ["1U", "3U", "6U", "12U"]
+MATERIALS           = ["Kapton", "Mylar", "CP1", "Teflon", "PEN"]
+SAIL_AREAS_M2       = [1.0, 2.0, 4.0, 6.0, 10.0]
+ALTITUDES_KM        = [450.0 + 30.0 * k for k in range(15)]   # 450..870 km
+BASE_INCLINATION    = 98.2                                     # deg (SSO)
+BASE_LAUNCH_DATE    = (2017, 5, 4)
+MAX_DURATION_YEARS  = 7.0
+BASE_GRAVITY_ORDER  = 10
+RKF_TOLERANCE       = 1e-10
+GRID_DT_DAYS        = 1.0
+GRID_N_LAT          = 37
+GRID_N_LST          = 24
+
+BASE_R_CP_M         = 0.17
+BASE_SAIL_CANT_DEG  = 5.0
+BASE_CREASE_FACTOR  = 0.94
+BASE_QUAD_ASYM      = 0.01
+BASE_K_WARP         = 2.0e6
+BASE_ALPHA_ACC      = 0.93
+BASE_K_EDDY         = 20.0
+BASE_C_STRUCT       = 1.0e-7
+BASE_INIT_EULER_DEG = (35.0, -25.0, 15.0)
+BASE_W0_DEG_S       = (1.2, -0.9, 0.7)
 # =========================================================================
 
 
@@ -48,19 +62,7 @@ def main():
     gpu_dir = os.path.dirname(os.path.abspath(__file__))
     repo_root = os.path.dirname(gpu_dir)
     so_path = compile_cuda_if_needed(gpu_dir)
-
-    lib = ctypes.CDLL(so_path)
-    lib.launch_rkf45_batch.restype = ctypes.c_int
-    lib.launch_rkf45_batch.argtypes = [
-        ctypes.c_int, ctypes.POINTER(RunConfig),
-        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-        ctypes.c_double, ctypes.c_double,
-        ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_float),
-        ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float),
-        ctypes.c_int, ctypes.POINTER(ctypes.c_double),
-        ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
-        ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
-    ]
+    lib = bind_cuda_library(so_path)
 
     jd0 = datetime_to_jd(*BASE_LAUNCH_DATE)
     grid = build_or_load_atmo_grid(
@@ -80,36 +82,50 @@ def main():
     configs = (RunConfig * n_runs)()
 
     for i, (sat, mat, area, h) in enumerate(meta):
-        sc = get_spacecraft_params(sat, None, area, mat)
+        sc = get_spacecraft_params(sat, None, area, mat, r_cp_m=BASE_R_CP_M)
         r_eq = RE_KM + h
-        v_mag = math.sqrt(MU_KM3_S2 / r_eq) * (1.0 + 0.398 * J2 * ((RE_KM / r_eq) ** 2) * (math.sin(inc) ** 2))
+        v_mag = math.sqrt(MU_KM3_S2 / r_eq) * (
+            1.0 + 0.75 * J2 * ((RE_KM / r_eq) ** 2) * (1.0 - 0.5 * (math.sin(inc) ** 2))
+        )
+        r0_vec = (r_eq, 0.0, 0.0)
+        v0_vec = (0.0, v_mag * math.cos(inc), v_mag * math.sin(inc))
+        q0_vec = compute_initial_attitude_quat(r0_vec, v0_vec, BASE_INIT_EULER_DEG)
+
         c = configs[i]
-        c.r0[0], c.r0[1], c.r0[2] = r_eq, 0.0, 0.0
-        c.v0[0], c.v0[1], c.v0[2] = 0.0, v_mag * math.cos(inc), v_mag * math.sin(inc)
+        c.r0[0], c.r0[1], c.r0[2] = r0_vec
+        c.v0[0], c.v0[1], c.v0[2] = v0_vec
+        c.q0[0], c.q0[1], c.q0[2], c.q0[3] = q0_vec[0], q0_vec[1], q0_vec[2], q0_vec[3]
+        c.w0[0] = math.radians(BASE_W0_DEG_S[0])
+        c.w0[1] = math.radians(BASE_W0_DEG_S[1])
+        c.w0[2] = math.radians(BASE_W0_DEG_S[2])
         c.jd0 = jd0
         c.tf_sec = MAX_DURATION_YEARS * 365.25 * 86400.0
         c.tol = RKF_TOLERANCE
         c.mass = sc["mass"]
-        c.dI_gg = sc["dI_gg"]
+        c.I_xx, c.I_yy, c.I_zz = sc["I_xx"], sc["I_yy"], sc["I_zz"]
+        c.x_bus = sc["x_bus"]
         c.face_x, c.face_y, c.face_z = sc["face_x"], sc["face_y"], sc["face_z"]
-        c.Cr = sc["Cr"]
         c.sail_area0 = sc["sail_area"]
         c.E_eff = sc["E_mod"]
+        c.rho_spec = sc["rho_spec"]
+        c.rho_diff = sc["rho_diff"]
+        c.trans = sc["trans"]
         c.uv_darkening = sc["uv_darkening"]
         c.atox_rate_coeff = -sc["sail_area"] * (1e-6 * sc["atox_yield"] / sc["thickness"])
         c.weather_mult = 1.0
         c.m_dipole = 0.08 * (sc["mass"] / 3.75)
-        c.r_cp = 0.17
-        c.dihedral_factor = 0.90
-        c.k_warp = 2.0e6
-        c.tau_capture_mult = 3.0
-        c.polar_lib_amp = 0.11
-        c.srp_base_frac = 0.40
-        c.cd_nom = 2.2
+        c.r_cp = BASE_R_CP_M
+        c.sail_cant_rad = math.radians(BASE_SAIL_CANT_DEG)
+        c.crease_factor = BASE_CREASE_FACTOR
+        c.quad_asym = BASE_QUAD_ASYM
+        c.k_warp = BASE_K_WARP
+        c.alpha_acc = BASE_ALPHA_ACC
+        c.k_eddy = BASE_K_EDDY
+        c.c_struct = BASE_C_STRUCT
         c.gravity_order = BASE_GRAVITY_ORDER
 
     out_deorbit = np.zeros(n_runs, dtype=np.float64)
-    print(f"[H100 SUPER-SWEEP] Launching {n_runs} simultaneous 14-DOF RKF45 trajectories across ALL SMs...")
+    print(f"[H100 SUPER-SWEEP] Launching {n_runs} simultaneous coupled 14-DOF RKF45 trajectories across ALL SMs...")
     t0 = time.time()
     rc = lib.launch_rkf45_batch(
         n_runs, configs,
@@ -119,6 +135,7 @@ def main():
         grid["rho_grid"].ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
         grid["temp_grid"].ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
         grid["no_grid"].ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        grid["rspec_grid"].ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
         0,
         out_deorbit.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         None, None, None, None,
@@ -147,7 +164,6 @@ def main():
     csv_path = os.path.join(out_dir, "H100_FCC_5Yr_SuperSweep.csv")
     df.to_csv(csv_path, index=False)
 
-    # Generate 2x2 publication-grade FCC 5-year compliance heatmap atlas (Kapton)
     fig, axes = plt.subplots(2, 2, figsize=(13, 9.5), dpi=300, sharex=True, sharey=True)
     for ax, sat in zip(axes.ravel(), SATELLITES):
         sub = df[(df["Satellite"] == sat) & (df["Material"] == "Kapton")]
@@ -157,7 +173,7 @@ def main():
         ax.set_xticklabels([f"{int(c)}" for c in piv.columns], rotation=45, fontsize=8)
         ax.set_yticks(range(len(piv.index)))
         ax.set_yticklabels([f"{r:g}" for r in piv.index], fontsize=9)
-        ax.set_title(f"{sat} CubeSat (Aluminized Kapton, Aerostable)", fontweight="bold")
+        ax.set_title(f"{sat} CubeSat (Aluminized Kapton, Coupled 14-DOF)", fontweight="bold")
         for iy in range(len(piv.index)):
             for ix in range(len(piv.columns)):
                 val = piv.values[iy, ix]
@@ -165,7 +181,7 @@ def main():
                 ax.text(ix, iy, lbl, ha="center", va="center", fontsize=6.5, color="black")
     fig.supxlabel("Initial Deployment Altitude (km)", fontsize=12)
     fig.supylabel("Deployed Drag Sail Area (m$^2$)", fontsize=12)
-    fig.suptitle("FCC 5-Year Deorbit Compliance Atlas — 2,400-Run H100 Digital Twin", fontsize=14, fontweight="bold")
+    fig.suptitle("FCC 5-Year Deorbit Compliance Atlas — Coupled 14-DOF H100 Digital Twin", fontsize=14, fontweight="bold")
     fig.tight_layout(rect=[0, 0.02, 0.92, 0.96])
     cbar_ax = fig.add_axes([0.935, 0.15, 0.02, 0.7])
     fig.colorbar(im, cax=cbar_ax, label="Deorbit Lifetime (Years)")

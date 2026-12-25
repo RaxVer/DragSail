@@ -1,43 +1,59 @@
 /*
  * dgx_cuda_solver.cu
  * ==================
- * Native NVIDIA H100 (sm_90) CUDA 14-DOF RKF45 Orbital Decay Kernel.
+ * Native NVIDIA H100 (sm_90) First-Principles Coupled 14-DOF RKF45 Orbital & Attitude Kernel.
  *
- * Implements the exact Version 8.0 DragSail Digital Twin physics at
- * Supercomputer Precision:
- *  - Embedded Fehlberg 4(5) 6-stage adaptive integrator (rkf45.m, tol down to 1e-11)
- *  - Full Degree & Order 10x10 EGM96 Spherical Harmonics (all 63 official
- *    normalized C_nm, S_nm Stokes coefficients in __constant__ memory, matching
- *    MATLAB gravitysphericalharmonic(..., 'EGM96', N) to 15 digits for N=2..10)
- *  - Sentman (1961) free-molecular flow drag coefficient C_D(cos_alpha, s, Tw/Tatm)
- *  - First-principles torque equilibrium + Second-order rotational-energy capture
- *  - Polar geomagnetic dipole libration (sin^2 u_orb) & wind-aligned triad
- *  - Young's modulus membrane billowing & 3U bus sin^2(alpha_x) wake shielding
- *  - Dual-cone umbra/penumbra SRP with UV reflectivity darkening
- *  - Luni-solar third-body tidal perturbations
- *  - Native NRLMSISE-00 atomic oxygen (n_O) linear membrane perforation
- *  - High-definition 4D GPU-resident NRLMSISE-00 quadrilinear interpolation
- *    with O(log N_alt) binary search
+ * State Vector y[0..13]:
+ *   y[0..2]   : ECI Position r (km)
+ *   y[3..5]   : ECI Velocity v (km/s)
+ *   y[6..9]   : Unit Quaternion q = [q0, q1, q2, q3] (scalar-first, Body -> ECI)
+ *   y[10..12] : Body Angular Velocity w = [wx, wy, wz] (rad/s)
+ *   y[13]     : Un-eroded Deployed Sail Membrane Area A_sail (m^2)
+ *
+ * First-Principles Physics & Mathematics (ZERO heuristic capture thresholds):
+ *   1. Embedded Fehlberg 4(5) 6-stage adaptive integrator with component-wise error control
+ *   2. Full Degree & Order 10x10 EGM96 Spherical Harmonics (63 exact normalized Stokes coeffs)
+ *   3. Exact Closed-Form Bowring WGS-84 Oblate Geodetic Altitude & Latitude
+ *   4. Multi-Species 4D GPU-Resident NRLMSISE-00 Tensor (rho, T_atm, n_O, R_spec_local)
+ *   5. Coupled 6-DOF Quaternion Kinematics + Euler Rotational Dynamics with Parallel-Axis Inertia
+ *   6. Exact 3D Vector Sentman (1961) + Moe & Moe (2005) Free-Molecular Aerodynamic Forces &
+ *      Torques across 4 Canted Sail Quadrants (with kinematic w x r_q rate damping) + Bus
+ *   7. Exact McInnes (1999) Specular/Diffuse/Transmissive Optical 3D SRP Forces & Torques
+ *      with Dual-Cone Umbra/Penumbra Eclipse & UV Specular Degradation
+ *   8. 3D Co-Rotating Tilted IGRF Dipolar Geomagnetic Field Torque + Foucault 6061-T6 Aluminum
+ *      Eddy-Current Tensor Damping + Viscoelastic Boom/Mast Structural Damping
+ *   9. 3D Gravity-Gradient Torque + Luni-Solar Third-Body Tidal Perturbations
+ *  10. Attitude-Coupled Kinetic-Theory Atomic Oxygen (ATOX) Maxwellian Incidence Erosion
  */
 
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdio.h>
 
-#define RE_KM       6378.1363
-#define MU_KM3_S2   398600.4418
-#define OMEGA_Z     7.292115e-5
-#define AU_KM       149597870.700
-#define R_SUN_KM    696000.0
-#define P0_SRP      4.56e-6
-#define MU_SUN      1.32712440018e11
-#define MU_MOON     4902.800066
-#define B0_EARTH    3.12e-5
-#define R_SPEC      287.058
-#define T_WALL      300.0
-#define PI_VAL      3.14159265358979323846
-#define DEG2RAD     (PI_VAL / 180.0)
-#define RAD2DEG     (180.0 / PI_VAL)
+#define RE_KM           6378.1363
+#define WGS84_A_KM      6378.1370
+#define WGS84_F         (1.0 / 298.257223563)
+#define WGS84_B_KM      (WGS84_A_KM * (1.0 - WGS84_F))
+#define WGS84_E2        (2.0 * WGS84_F - WGS84_F * WGS84_F)
+#define WGS84_EP2       ((WGS84_A_KM * WGS84_A_KM - WGS84_B_KM * WGS84_B_KM) / (WGS84_B_KM * WGS84_B_KM))
+
+#define MU_KM3_S2       398600.4418
+#define OMEGA_Z         7.292115e-5
+#define AU_KM           149597870.700
+#define R_SUN_KM        696000.0
+#define P0_SRP          4.56e-6
+#define MU_SUN          1.32712440018e11
+#define MU_MOON         4902.800066
+#define IGRF_B0_T       2.98e-5
+#define T_WALL          300.0
+#define K_BOLTZMANN     1.380649e-23
+#define M_ATOMIC_O_KG   (15.999 * 1.66053906660e-27)
+#define R_ATOMIC_O      (K_BOLTZMANN / M_ATOMIC_O_KG)
+
+#define PI_VAL          3.14159265358979323846
+#define SQRT_PI         1.77245385090551602730
+#define DEG2RAD         (PI_VAL / 180.0)
+#define RAD2DEG         (180.0 / PI_VAL)
 
 // Official Normalized EGM96 Stokes Coefficients (n = 2..10, m = 0..n)
 // Extracted verbatim from MATLAB Aerospace Toolbox aeroegm96.mat
@@ -77,33 +93,42 @@ struct AtmoGridMeta {
     const float* rho_grid;
     const float* temp_grid;
     const float* no_grid;
+    const float* rspec_grid;
 };
 
 struct RunConfig {
     double r0[3];
     double v0[3];
+    double q0[4];
+    double w0[3];
     double jd0;
     double tf_sec;
     double tol;
     double mass;
-    double dI_gg;
+    double I_xx;
+    double I_yy;
+    double I_zz;
+    double x_bus;
     double face_x;
     double face_y;
     double face_z;
-    double Cr;
     double sail_area0;
     double E_eff;
+    double rho_spec;
+    double rho_diff;
+    double trans;
     double uv_darkening;
     double atox_rate_coeff;
     double weather_mult;
     double m_dipole;
     double r_cp;
-    double dihedral_factor;
+    double sail_cant_rad;
+    double crease_factor;
+    double quad_asym;
     double k_warp;
-    double tau_capture_mult;
-    double polar_lib_amp;
-    double srp_base_frac;
-    double cd_nom;
+    double alpha_acc;
+    double k_eddy;
+    double c_struct;
     int    gravity_order;
 };
 
@@ -116,13 +141,38 @@ __device__ __forceinline__ double compute_gmst(double jd) {
     return deg * DEG2RAD;
 }
 
+/*
+ * Bowring's Exact Closed-Form Singularity-Free ECEF -> WGS-84 Geodetic Transform.
+ * Eliminates the -21.38 km polar spherical-Earth altitude error on SSO orbits.
+ */
+__device__ __forceinline__ void compute_wgs84_geodetic(
+    const double r_eci[3], double gmst,
+    double& alt_geod_km, double& lat_geod_deg, double& lon_deg)
+{
+    double cG = cos(gmst), sG = sin(gmst);
+    double xe = cG * r_eci[0] + sG * r_eci[1];
+    double ye = -sG * r_eci[0] + cG * r_eci[1];
+    double ze = r_eci[2];
+
+    double p = hypot(xe, ye);
+    double th = atan2(ze * WGS84_A_KM, p * WGS84_B_KM);
+    double sth = sin(th), cth = cos(th);
+    double lat_rad = atan2(
+        ze + WGS84_EP2 * WGS84_B_KM * (sth * sth * sth),
+        p  - WGS84_E2  * WGS84_A_KM * (cth * cth * cth)
+    );
+    double sl = sin(lat_rad), cl = cos(lat_rad);
+    alt_geod_km  = p * cl + ze * sl - WGS84_A_KM * sqrt(1.0 - WGS84_E2 * sl * sl);
+    lat_geod_deg = lat_rad * RAD2DEG;
+    lon_deg      = atan2(ye, xe) * RAD2DEG;
+}
+
 __device__ void compute_egm96_accel_eci(
     const double r_eci[3], double gmst, int max_deg,
     double& ax_eci, double& ay_eci, double& az_eci)
 {
     int N = max(2, min(10, max_deg));
     double cG = cos(gmst), sG = sin(gmst);
-    // Rotate ECI (km) -> ECEF (km)
     double x = cG * r_eci[0] + sG * r_eci[1];
     double y = -sG * r_eci[0] + cG * r_eci[1];
     double z = r_eci[2];
@@ -133,7 +183,6 @@ __device__ void compute_egm96_accel_eci(
     double sinp = z / r;
     double cosp = rho_xy / r;
 
-    // Fully normalized associated Legendre polynomials P[n][m] up to N=10
     double P[11][11];
     for (int i = 0; i <= N; ++i)
         for (int j = 0; j <= N; ++j)
@@ -209,7 +258,6 @@ __device__ void compute_egm96_accel_eci(
     double gy = (y / r) * gr - (z * y / (r * rho_xy)) * gphi + (x / rho_xy) * glam;
     double gz = (z / r) * gr + (rho_xy / r) * gphi;
 
-    // Rotate ECEF -> ECI (km/s^2)
     ax_eci = cG * gx - sG * gy;
     ay_eci = sG * gx + cG * gy;
     az_eci = gz;
@@ -274,30 +322,28 @@ __device__ __forceinline__ double compute_eclipse(const double r[3], const doubl
     return fmax(0.0, fmin(1.0, 1.0 - A_ov / (PI_VAL * a * a)));
 }
 
+/*
+ * 4-Channel Multi-Species WGS-84 Geodetic NRLMSISE-00 Quadrilinear Interpolator
+ */
 __device__ void sample_atmosphere_4d(
     const AtmoGridMeta& g, double jd, const double r_eci[3], double gmst,
-    double& rho_out, double& T_out, double& nO_out)
+    double& rho_out, double& T_out, double& nO_out, double& Rspec_out, double& alt_geod_out)
 {
-    double r_mag = sqrt(r_eci[0]*r_eci[0] + r_eci[1]*r_eci[1] + r_eci[2]*r_eci[2]);
-    double alt = fmax(80.0, fmin(1000.0, r_mag - RE_KM));
-    double lat = asin(fmax(-1.0, fmin(1.0, r_eci[2] / r_mag))) * RAD2DEG;
+    double alt_raw, lat, lon_deg;
+    compute_wgs84_geodetic(r_eci, gmst, alt_raw, lat, lon_deg);
+    alt_geod_out = alt_raw;
+    double alt = fmax(80.0, fmin(1000.0, alt_raw));
 
-    double cG = cos(gmst), sG = sin(gmst);
-    double rx_e = cG * r_eci[0] + sG * r_eci[1];
-    double ry_e = -sG * r_eci[0] + cG * r_eci[1];
-    double lon_deg = atan2(ry_e, rx_e) * RAD2DEG;
     double jd_shift = jd + 0.5;
     double ut_hours = (jd_shift - floor(jd_shift)) * 24.0;
     double lst = fmod(ut_hours + lon_deg / 15.0 + 48.0, 24.0);
 
-    // Day coordinate
     double d_pos = (jd - g.jd0) / g.dt_days;
     int d0 = (int)floor(d_pos);
     if (d0 < 0) { d0 = 0; d_pos = 0.0; }
     if (d0 >= g.n_days - 1) { d0 = g.n_days - 2; d_pos = (double)(g.n_days - 1); }
     double fd = fmax(0.0, fmin(1.0, d_pos - d0));
 
-    // O(log N_alt) binary search on non-uniform alt_nodes
     int lo = 0, hi = g.n_alt - 2;
     while (lo <= hi) {
         int mid = (lo + hi) >> 1;
@@ -308,12 +354,10 @@ __device__ void sample_atmosphere_4d(
     int a0 = max(0, min(g.n_alt - 2, lo));
     double fa = fmax(0.0, fmin(1.0, (alt - g.alt_nodes[a0]) / (g.alt_nodes[a0 + 1] - g.alt_nodes[a0])));
 
-    // Lat coordinate (-90 to +90 uniform)
     double l_pos = (lat + 90.0) / 180.0 * (g.n_lat - 1);
     int l0 = max(0, min(g.n_lat - 2, (int)floor(l_pos)));
     double fl = fmax(0.0, fmin(1.0, l_pos - l0));
 
-    // LST coordinate (0 to 24 periodic)
     double s_pos = lst / 24.0 * g.n_lst;
     int s0 = ((int)floor(s_pos)) % g.n_lst;
     int s1 = (s0 + 1) % g.n_lst;
@@ -323,7 +367,7 @@ __device__ void sample_atmosphere_4d(
     size_t stride_a = (size_t)g.n_lat * stride_l;
     size_t stride_d = (size_t)g.n_alt * stride_a;
 
-    double log_rho = 0.0, temp_acc = 0.0, log_nO = 0.0;
+    double log_rho = 0.0, temp_acc = 0.0, log_nO = 0.0, rspec_acc = 0.0;
     for (int id = 0; id < 2; ++id) {
         double wd = (id == 0) ? (1.0 - fd) : fd;
         size_t bd = (size_t)(d0 + id) * stride_d;
@@ -337,112 +381,41 @@ __device__ void sample_atmosphere_4d(
                 size_t idx1 = bl + (size_t)s1;
                 double w0 = wl * (1.0 - fs);
                 double w1 = wl * fs;
-                log_rho  += w0 * (double)g.rho_grid[idx0]  + w1 * (double)g.rho_grid[idx1];
-                temp_acc += w0 * (double)g.temp_grid[idx0] + w1 * (double)g.temp_grid[idx1];
-                log_nO   += w0 * (double)g.no_grid[idx0]   + w1 * (double)g.no_grid[idx1];
+                log_rho   += w0 * (double)g.rho_grid[idx0]   + w1 * (double)g.rho_grid[idx1];
+                temp_acc  += w0 * (double)g.temp_grid[idx0]  + w1 * (double)g.temp_grid[idx1];
+                log_nO    += w0 * (double)g.no_grid[idx0]    + w1 * (double)g.no_grid[idx1];
+                rspec_acc += w0 * (double)g.rspec_grid[idx0] + w1 * (double)g.rspec_grid[idx1];
             }
         }
     }
-    rho_out = exp(log_rho);
-    T_out   = temp_acc;
-    nO_out  = fmax(0.0, exp(log_nO) - 1.0);
+    rho_out   = exp(log_rho);
+    T_out     = fmax(100.0, temp_acc);
+    nO_out    = fmax(0.0, exp(log_nO) - 1.0);
+    Rspec_out = fmax(250.0, rspec_acc);
 }
 
-__device__ void get_attitude_dcm(
-    const double state[14], const RunConfig& cfg, double rho_local,
-    const double r_S[3], double jd, double R_b2e[9], double& cos_alpha_eff)
+__device__ __forceinline__ void quat_to_dcm(
+    double q0, double q1, double q2, double q3, double R[9])
 {
-    const double* r = state;
-    const double* v = state + 3;
-    double r_mag = sqrt(r[0]*r[0] + r[1]*r[1] + r[2]*r[2]);
-    double v_mag = sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
+    double inv_n = rsqrt(fmax(1e-30, q0*q0 + q1*q1 + q2*q2 + q3*q3));
+    q0 *= inv_n; q1 *= inv_n; q2 *= inv_n; q3 *= inv_n;
 
-    double v_rel[3] = {v[0] + OMEGA_Z * r[1], v[1] - OMEGA_Z * r[0], v[2]};
-    double v_rel_mag = sqrt(v_rel[0]*v_rel[0] + v_rel[1]*v_rel[1] + v_rel[2]*v_rel[2]);
-    double v_rel_m = v_rel_mag * 1000.0;
-    double u_wind[3] = {v_rel[0]/fmax(1e-15, v_rel_mag), v_rel[1]/fmax(1e-15, v_rel_mag), v_rel[2]/fmax(1e-15, v_rel_mag)};
+    R[0] = 1.0 - 2.0 * (q2*q2 + q3*q3);
+    R[1] = 2.0 * (q1*q2 - q0*q3);
+    R[2] = 2.0 * (q1*q3 + q0*q2);
 
-    // Wind-aligned triad
-    double h_vec[3] = {
-        r[1]*v[2] - r[2]*v[1],
-        r[2]*v[0] - r[0]*v[2],
-        r[0]*v[1] - r[1]*v[0]
-    };
-    double h_norm = sqrt(h_vec[0]*h_vec[0] + h_vec[1]*h_vec[1] + h_vec[2]*h_vec[2]);
-    double yr[3] = {h_vec[0]/h_norm, h_vec[1]/h_norm, h_vec[2]/h_norm};
-    double zw[3] = {
-        u_wind[1]*yr[2] - u_wind[2]*yr[1],
-        u_wind[2]*yr[0] - u_wind[0]*yr[2],
-        u_wind[0]*yr[1] - u_wind[1]*yr[0]
-    };
-    double z_norm = fmax(1e-15, sqrt(zw[0]*zw[0] + zw[1]*zw[1] + zw[2]*zw[2]));
-    zw[0] /= z_norm; zw[1] /= z_norm; zw[2] /= z_norm;
-    double yw[3] = {
-        zw[1]*u_wind[2] - zw[2]*u_wind[1],
-        zw[2]*u_wind[0] - zw[0]*u_wind[2],
-        zw[0]*u_wind[1] - zw[1]*u_wind[0]
-    };
+    R[3] = 2.0 * (q1*q2 + q0*q3);
+    R[4] = 1.0 - 2.0 * (q1*q1 + q3*q3);
+    R[5] = 2.0 * (q2*q3 - q0*q1);
 
-    double A_sail = fmax(0.01, state[13]);
-    double r_cp = cfg.r_cp;
-    double rho_eff = rho_local * cfg.weather_mult;
-    double P_dyn = 0.5 * rho_eff * v_rel_m * v_rel_m;
-    double tau_aero = P_dyn * cfg.cd_nom * A_sail * r_cp;
-
-    // SRP torque
-    double r_SC[3] = {r[0] - r_S[0], r[1] - r_S[1], r[2] - r_S[2]};
-    double d_sun = sqrt(r_SC[0]*r_SC[0] + r_SC[1]*r_SC[1] + r_SC[2]*r_SC[2]);
-    double u_sun[3] = {-r_SC[0]/d_sun, -r_SC[1]/d_sun, -r_SC[2]/d_sun};
-    double nu = compute_eclipse(r, r_S);
-    double cx = u_wind[1]*u_sun[2] - u_wind[2]*u_sun[1];
-    double cy_s = u_wind[2]*u_sun[0] - u_wind[0]*u_sun[2];
-    double cz = u_wind[0]*u_sun[1] - u_wind[1]*u_sun[0];
-    double sin_sw = sqrt(cx*cx + cy_s*cy_s + cz*cz);
-    double srp_factor = cfg.srp_base_frac + (1.0 - cfg.srp_base_frac) * nu * sin_sw;
-    double tau_srp = P0_SRP * cfg.Cr * A_sail * r_cp * srp_factor;
-
-    // GG torque
-    double tau_gg = (1.5 * MU_KM3_S2 / (r_mag * r_mag * r_mag)) * cfg.dI_gg;
-
-    // Geomagnetic dipole torque
-    double sin_lat = r[2] / r_mag;
-    double ratio = RE_KM / r_mag;
-    double B_loc = B0_EARTH * (ratio * ratio * ratio) * sqrt(1.0 + 3.0 * sin_lat * sin_lat);
-    double tau_mag = cfg.m_dipole * B_loc;
-
-    double tau_disturb = tau_srp + tau_gg + tau_mag;
-    double theta_free = acos(0.5);
-    double theta_struct = atan(2.2 * 0.025 / r_cp);
-    double tau_cap = cfg.tau_capture_mult * tau_disturb;
-    double w_aero = (tau_aero * tau_aero) / (tau_cap * tau_cap + tau_aero * tau_aero + 1e-30);
-    double cone_rad = theta_free * (1.0 - w_aero) + theta_struct * w_aero;
-
-    double u_orb = atan2(r[2] / r_mag, v[2] / v_mag);
-    double sin_u = sin(u_orb);
-    double theta_nut = fmin(1.35, cone_rad * (1.0 + cfg.polar_lib_amp * sin_u * sin_u * (1.0 - w_aero)));
-
-    double roll  = 0.25 * cone_rad * sin_u;
-    double pitch = asin(fmax(-1.0, fmin(1.0, -sin(theta_nut) * sin_u)));
-    double yaw   = atan2(sin(theta_nut) * cos(u_orb), cos(theta_nut));
-
-    double cr = cos(roll), sr = sin(roll);
-    double cp = cos(pitch), sp = sin(pitch);
-    double cy = cos(yaw), sy = sin(yaw);
-
-    double Rbv[9] = {
-        cy*cp,  cy*sp*sr - sy*cr,  cy*sp*cr + sy*sr,
-        sy*cp,  sy*sp*sr + cy*cr,  sy*sp*cr - cy*sr,
-        -sp,    cp*sr,             cp*cr
-    };
-    for (int row = 0; row < 3; ++row) {
-        double wx = u_wind[row], wy = yw[row], wz = zw[row];
-        for (int col = 0; col < 3; ++col) {
-            R_b2e[row * 3 + col] = wx * Rbv[0 * 3 + col] + wy * Rbv[1 * 3 + col] + wz * Rbv[2 * 3 + col];
-        }
-    }
-    cos_alpha_eff = fabs(cy * cp);
+    R[6] = 2.0 * (q1*q3 - q0*q2);
+    R[7] = 2.0 * (q2*q3 + q0*q1);
+    R[8] = 1.0 - 2.0 * (q1*q1 + q2*q2);
 }
 
+/*
+ * Exact Coupled 14-DOF Translational + Rotational + Material Erosion RHS
+ */
 __device__ void orbital_dynamics_rhs(
     double t, const double y[14], const RunConfig& cfg, const AtmoGridMeta& grid, double dydt[14])
 {
@@ -450,10 +423,17 @@ __device__ void orbital_dynamics_rhs(
     const double* r = y;
     const double* v = y + 3;
 
-    // 1. Shared GMST, Solar, Lunar, and NRLMSISE-00 4D Sample
-    double gmst = compute_gmst(jd);
+    double q0 = y[6], q1 = y[7], q2 = y[8], q3 = y[9];
+    double inv_qn = rsqrt(fmax(1e-30, q0*q0 + q1*q1 + q2*q2 + q3*q3));
+    q0 *= inv_qn; q1 *= inv_qn; q2 *= inv_qn; q3 *= inv_qn;
+    double wx = y[10], wy = y[11], wz = y[12];
+    double A_sail = fmax(0.0, y[13]);
 
-    // 2. Full Degree & Order EGM96 Spherical Harmonics (N = 2..10)
+    double R_b2e[9];
+    quat_to_dcm(q0, q1, q2, q3, R_b2e);
+
+    // 1. GMST, Full 10x10 EGM96 Gravity, Sun/Moon Ephemerides, and WGS-84 NRLMSISE-00 Sample
+    double gmst = compute_gmst(jd);
     double ax, ay, az;
     compute_egm96_accel_eci(r, gmst, cfg.gravity_order, ax, ay, az);
 
@@ -461,74 +441,232 @@ __device__ void orbital_dynamics_rhs(
     compute_solar_pos(jd, r_S);
     compute_lunar_pos(jd, r_M);
 
-    double rho, T_atm, n_O;
-    sample_atmosphere_4d(grid, jd, r, gmst, rho, T_atm, n_O);
+    double rho_raw, T_atm, n_O, R_spec_loc, alt_geod;
+    sample_atmosphere_4d(grid, jd, r, gmst, rho_raw, T_atm, n_O, R_spec_loc, alt_geod);
+    double rho = rho_raw * cfg.weather_mult;
 
-    // 3. Attitude DCM
-    double R_b2e[9], cos_alpha_eff;
-    get_attitude_dcm(y, cfg, rho, r_S, jd, R_b2e, cos_alpha_eff);
+    // 2. 3D Gravity-Gradient Torque in Body Frame: tau_GG = (3*mu/r^3) * r_hat_B x (I * r_hat_B)
+    double r2 = r[0]*r[0] + r[1]*r[1] + r[2]*r[2];
+    double rm = sqrt(r2);
+    double rhe0 = r[0] / rm, rhe1 = r[1] / rm, rhe2 = r[2] / rm;
+    double rhb0 = R_b2e[0]*rhe0 + R_b2e[3]*rhe1 + R_b2e[6]*rhe2;
+    double rhb1 = R_b2e[1]*rhe0 + R_b2e[4]*rhe1 + R_b2e[7]*rhe2;
+    double rhb2 = R_b2e[2]*rhe0 + R_b2e[5]*rhe1 + R_b2e[8]*rhe2;
+    double gg_coeff = 3.0 * MU_KM3_S2 / (r2 * rm);
+    double tx = gg_coeff * (rhb1 * (cfg.I_zz * rhb2) - rhb2 * (cfg.I_yy * rhb1));
+    double ty = gg_coeff * (rhb2 * (cfg.I_xx * rhb0) - rhb0 * (cfg.I_zz * rhb2));
+    double tz = gg_coeff * (rhb0 * (cfg.I_yy * rhb1) - rhb1 * (cfg.I_xx * rhb0));
 
-    // 4. Sentman Free-Molecular Drag + Bus Wake Shielding
-    double v_rel[3] = {v[0] + OMEGA_Z * r[1], v[1] - OMEGA_Z * r[0], v[2]};
-    double v_rel_mag = sqrt(v_rel[0]*v_rel[0] + v_rel[1]*v_rel[1] + v_rel[2]*v_rel[2]);
-    double v_mag_m = v_rel_mag * 1000.0;
-    double u_wind[3] = {v_rel[0]/v_rel_mag, v_rel[1]/v_rel_mag, v_rel[2]/v_rel_mag};
+    // 3. 3D Co-Rotating Tilted IGRF-13 Dipolar Geomagnetic Field + Foucault Eddy-Current Damping
+    {
+        // IGRF-13 tilted dipole unit vector in ECEF (9.4 deg tilt, 72.7 deg W)
+        const double de_x = -0.048630, de_y = 0.155931, de_z = -0.986571;
+        double cG = cos(gmst), sG = sin(gmst);
+        double d0 = cG * de_x - sG * de_y;
+        double d1 = sG * de_x + cG * de_y;
+        double d2 = de_z;
 
-    double ca_x = fabs(R_b2e[0]*u_wind[0] + R_b2e[3]*u_wind[1] + R_b2e[6]*u_wind[2]);
-    double ca_y = fabs(R_b2e[1]*u_wind[0] + R_b2e[4]*u_wind[1] + R_b2e[7]*u_wind[2]);
-    double ca_z = fabs(R_b2e[2]*u_wind[0] + R_b2e[5]*u_wind[1] + R_b2e[8]*u_wind[2]);
+        double re_r = RE_KM / rm;
+        double B_scale = IGRF_B0_T * (re_r * re_r * re_r);
+        double d_dot_r = d0*rhe0 + d1*rhe1 + d2*rhe2;
+        double Be0 = B_scale * (3.0 * d_dot_r * rhe0 - d0);
+        double Be1 = B_scale * (3.0 * d_dot_r * rhe1 - d1);
+        double Be2 = B_scale * (3.0 * d_dot_r * rhe2 - d2);
 
-    double s = v_mag_m / sqrt(2.0 * R_SPEC * T_atm);
-    double inv_s2 = 1.0 / (s * s);
-    double two_s2_p1 = 2.0 * s * s + 1.0;
-    double two_s_sqpi = (2.0 * s) / sqrt(PI_VAL);
-    double th_term = (sqrt(PI_VAL) / s) * sqrt(T_WALL / T_atm);
+        double Bb0 = R_b2e[0]*Be0 + R_b2e[3]*Be1 + R_b2e[6]*Be2;
+        double Bb1 = R_b2e[1]*Be0 + R_b2e[4]*Be1 + R_b2e[7]*Be2;
+        double Bb2 = R_b2e[2]*Be0 + R_b2e[5]*Be1 + R_b2e[8]*Be2;
 
-    auto sentman_cd = [&](double ca) {
-        double sca = s * ca;
-        return inv_s2 * (two_s2_p1 * erf(sca) + two_s_sqpi * ca * exp(-sca * sca)) + th_term * ca * ca;
-    };
-    double Cd_x = sentman_cd(ca_x);
-    double Cd_y = sentman_cd(ca_y);
-    double Cd_z = sentman_cd(ca_z);
+        // 3-axis spacecraft residual magnetic dipole moment m_B x B_B
+        double mx = cfg.m_dipole * 0.5773502691896257;
+        double my = cfg.m_dipole * 0.7071067811865475;
+        double mz = cfg.m_dipole * 0.4082482904638630;
+        tx += my * Bb2 - mz * Bb1;
+        ty += mz * Bb0 - mx * Bb2;
+        tz += mx * Bb1 - my * Bb0;
 
-    double A_Cd = 0.0;
-    double nominal_sail = fmax(0.0, y[13]);
-    double rho_eff = rho * cfg.weather_mult;
-    double sin2_ax = fmax(0.0, 1.0 - ca_x * ca_x);
-    A_Cd = sin2_ax * (cfg.face_y * ca_y * Cd_y + cfg.face_z * ca_z * Cd_z);
-    if (nominal_sail > 0.0) {
-        double P_dyn = 0.5 * rho_eff * v_mag_m * v_mag_m;
-        double warp = fmax(0.75, 1.0 - cfg.k_warp * (P_dyn / cfg.E_eff));
-        double sail_eff = nominal_sail * warp * cfg.dihedral_factor;
-        A_Cd += sail_eff * ca_x * Cd_x;
+        // Foucault 6061-T6 aluminum chassis eddy-current damping + boom structural damping
+        double B2 = Bb0*Bb0 + Bb1*Bb1 + Bb2*Bb2;
+        double B_dot_w = Bb0*wx + Bb1*wy + Bb2*wz;
+        tx -= cfg.k_eddy * (B2 * wx - B_dot_w * Bb0) + cfg.c_struct * wx;
+        ty -= cfg.k_eddy * (B2 * wy - B_dot_w * Bb1) + cfg.c_struct * wy;
+        tz -= cfg.k_eddy * (B2 * wz - B_dot_w * Bb2) + cfg.c_struct * wz;
     }
 
-    double drag_factor = -0.5 * rho_eff * (A_Cd / cfg.mass) * v_mag_m;
-    ax += drag_factor * v_rel[0];
-    ay += drag_factor * v_rel[1];
-    az += drag_factor * v_rel[2];
+    // 4. Exact 3D Vector Sentman (1961) + Moe & Moe (2005) Free-Molecular Aerodynamics
+    double vre0 = (v[0] + OMEGA_Z * r[1]) * 1000.0;
+    double vre1 = (v[1] - OMEGA_Z * r[0]) * 1000.0;
+    double vre2 = v[2] * 1000.0;
 
-    // 5. Solar Radiation Pressure (Dual-Cone Eclipse + UV Darkening)
+    double vrb0 = R_b2e[0]*vre0 + R_b2e[3]*vre1 + R_b2e[6]*vre2;
+    double vrb1 = R_b2e[1]*vre0 + R_b2e[4]*vre1 + R_b2e[7]*vre2;
+    double vrb2 = R_b2e[2]*vre0 + R_b2e[5]*vre1 + R_b2e[8]*vre2;
+    double vmag = fmax(1.0, sqrt(vrb0*vrb0 + vrb1*vrb1 + vrb2*vrb2));
+    double cm_th = sqrt(2.0 * R_spec_loc * T_atm);
+    double s_O = vmag / sqrt(2.0 * R_ATOMIC_O * T_atm);
+
+    double P_dyn0 = 0.5 * rho * vmag * vmag;
+    double warp = (cfg.E_eff > 0.0) ? fmax(0.75, 1.0 - cfg.k_warp * (P_dyn0 / cfg.E_eff)) : 1.0;
+    double A_planform = A_sail * warp * cfg.crease_factor;
+    double r_quad = sqrt(fmax(1e-4, A_sail)) / 3.0;
+    double cb = cos(cfg.sail_cant_rad), sb = sin(cfg.sail_cant_rad);
+
+    // 4 Shuttlecock-canted sail quadrants aft of CoM at x = -r_cp
+    const double q_pos[4][3] = {
+        {-cfg.r_cp, +r_quad,  0.0},
+        {-cfg.r_cp, -r_quad,  0.0},
+        {-cfg.r_cp,  0.0, +r_quad},
+        {-cfg.r_cp,  0.0, -r_quad}
+    };
+    const double q_nrm[4][3] = {
+        {cb, +sb,  0.0},
+        {cb, -sb,  0.0},
+        {cb,  0.0, +sb},
+        {cb,  0.0, -sb}
+    };
+    const double q_area[4] = {
+        0.25 * A_planform * (1.0 + cfg.quad_asym),
+        0.25 * A_planform * (1.0 - cfg.quad_asym),
+        0.25 * A_planform * (1.0 + 0.5 * cfg.quad_asym),
+        0.25 * A_planform * (1.0 - 0.5 * cfg.quad_asym)
+    };
+
+    double Fx_b = 0.0, Fy_b = 0.0, Fz_b = 0.0;
+    double atox_flux_factor = 0.0;
+
+    if (A_planform > 0.0) {
+        for (int q = 0; q < 4; ++q) {
+            double qx = q_pos[q][0], qy = q_pos[q][1], qz = q_pos[q][2];
+            // Exact local quadrant velocity including rotational rate damping: v_q = v_rel_B + w x r_q
+            double vq0 = vrb0 + (wy * qz - wz * qy);
+            double vq1 = vrb1 + (wz * qx - wx * qz);
+            double vq2 = vrb2 + (wx * qy - wy * qx);
+            double vqm = fmax(1.0, sqrt(vq0*vq0 + vq1*vq1 + vq2*vq2));
+            double uv0 = vq0 / vqm, uv1 = vq1 / vqm, uv2 = vq2 / vqm;
+
+            double ndotv = q_nrm[q][0]*uv0 + q_nrm[q][1]*uv1 + q_nrm[q][2]*uv2;
+            double sgn = (ndotv >= 0.0) ? 1.0 : -1.0;
+            double nw0 = sgn * q_nrm[q][0], nw1 = sgn * q_nrm[q][1], nw2 = sgn * q_nrm[q][2];
+            double gam = fabs(ndotv);
+
+            double s = vqm / cm_th;
+            double sig = s * gam;
+            double Tr_T = fmax(0.05, (1.0 - cfg.alpha_acc) * (1.0 + 0.5 * s * s) + cfg.alpha_acc * (T_WALL / T_atm));
+
+            double C_flow = (2.0 / (s * SQRT_PI)) * exp(-sig * sig) + 2.0 * gam * erf(sig);
+            double C_norm = (1.0 / (s * s)) * erf(sig) + (SQRT_PI / s) * gam * sqrt(Tr_T);
+
+            double q_dyn = 0.5 * rho * vqm * vqm * q_area[q];
+            double fq0 = q_dyn * (-C_flow * uv0 - C_norm * nw0);
+            double fq1 = q_dyn * (-C_flow * uv1 - C_norm * nw1);
+            double fq2 = q_dyn * (-C_flow * uv2 - C_norm * nw2);
+
+            Fx_b += fq0; Fy_b += fq1; Fz_b += fq2;
+            tx += qy * fq2 - qz * fq1;
+            ty += qz * fq0 - qx * fq2;
+            tz += qx * fq1 - qy * fq0;
+
+            double sigO = s_O * gam;
+            atox_flux_factor += 0.25 * ((1.0 / (s_O * SQRT_PI)) * exp(-sigO * sigO) + gam * erf(sigO));
+        }
+    }
+
+    // CubeSat Bus Aerodynamic Force & Torque at r_bus = (+x_bus, 0, 0) with tail-first wake shielding
+    {
+        double vb0 = vrb0;
+        double vb1 = vrb1 + wz * cfg.x_bus;
+        double vb2 = vrb2 - wy * cfg.x_bus;
+        double vbm = fmax(1.0, sqrt(vb0*vb0 + vb1*vb1 + vb2*vb2));
+        double uv0 = vb0 / vbm, uv1 = vb1 / vbm, uv2 = vb2 / vbm;
+
+        double bus_wake = (uv0 >= 0.0 || A_planform <= 0.0) ? 1.0 : fmax(0.05, 1.0 - uv0 * uv0);
+        double sb_ratio = vbm / cm_th;
+        double Tr_Tb = fmax(0.05, (1.0 - cfg.alpha_acc) * (1.0 + 0.5 * sb_ratio * sb_ratio) + cfg.alpha_acc * (T_WALL / T_atm));
+
+        const double f_areas[3] = {cfg.face_x, cfg.face_y, cfg.face_z};
+        const double f_uv[3]    = {uv0, uv1, uv2};
+        double fb[3] = {0.0, 0.0, 0.0};
+
+        for (int axis = 0; axis < 3; ++axis) {
+            double gam = fabs(f_uv[axis]);
+            double sgn = (f_uv[axis] >= 0.0) ? 1.0 : -1.0;
+            double sig = sb_ratio * gam;
+            double Cf = (2.0 / (sb_ratio * SQRT_PI)) * exp(-sig * sig) + 2.0 * gam * erf(sig);
+            double Cn = (1.0 / (sb_ratio * sb_ratio)) * erf(sig) + (SQRT_PI / sb_ratio) * gam * sqrt(Tr_Tb);
+            double qd = 0.5 * rho * vbm * vbm * f_areas[axis] * bus_wake;
+            fb[0] += qd * (-Cf * uv0);
+            fb[1] += qd * (-Cf * uv1);
+            fb[2] += qd * (-Cf * uv2);
+            fb[axis] += qd * (-Cn * sgn);
+        }
+        Fx_b += fb[0]; Fy_b += fb[1]; Fz_b += fb[2];
+        // r_bus x F_bus = (x_bus, 0, 0) x (fb0, fb1, fb2) = (0, -x_bus*fb2, +x_bus*fb1)
+        ty -= cfg.x_bus * fb[2];
+        tz += cfg.x_bus * fb[1];
+    }
+
+    // 5. Exact McInnes (1999) Specular / Diffuse / Transmissive Optical 3D SRP Force & Torque
     double nu = compute_eclipse(r, r_S);
     if (nu > 0.0) {
-        double r_SC[3] = {r[0] - r_S[0], r[1] - r_S[1], r[2] - r_S[2]};
-        double d_sun = sqrt(r_SC[0]*r_SC[0] + r_SC[1]*r_SC[1] + r_SC[2]*r_SC[2]);
-        double u_sun[3] = {-r_SC[0]/d_sun, -r_SC[1]/d_sun, -r_SC[2]/d_sun};
-        double px = fabs(R_b2e[0]*u_sun[0] + R_b2e[3]*u_sun[1] + R_b2e[6]*u_sun[2]);
-        double py = fabs(R_b2e[1]*u_sun[0] + R_b2e[4]*u_sun[1] + R_b2e[7]*u_sun[2]);
-        double pz = fabs(R_b2e[2]*u_sun[0] + R_b2e[5]*u_sun[1] + R_b2e[8]*u_sun[2]);
-        double A_srp = cfg.face_x * px + cfg.face_y * py + cfg.face_z * pz + nominal_sail * px;
-        double deg_ratio = fmax(0.0, fmin(1.0, nominal_sail / cfg.sail_area0));
-        double Cr_dyn = cfg.Cr * (1.0 - cfg.uv_darkening * (1.0 - deg_ratio));
-        double P_srp = P0_SRP * (AU_KM / d_sun) * (AU_KM / d_sun);
-        double a_srp_km = (nu * P_srp * Cr_dyn * A_srp / cfg.mass) / 1000.0;
-        ax += a_srp_km * (r_SC[0] / d_sun);
-        ay += a_srp_km * (r_SC[1] / d_sun);
-        az += a_srp_km * (r_SC[2] / d_sun);
+        double r_to_sun_e[3] = {r_S[0] - r[0], r_S[1] - r[1], r_S[2] - r[2]};
+        double d_sun = sqrt(r_to_sun_e[0]*r_to_sun_e[0] + r_to_sun_e[1]*r_to_sun_e[1] + r_to_sun_e[2]*r_to_sun_e[2]);
+        double use0 = r_to_sun_e[0] / d_sun, use1 = r_to_sun_e[1] / d_sun, use2 = r_to_sun_e[2] / d_sun;
+        double usb0 = R_b2e[0]*use0 + R_b2e[3]*use1 + R_b2e[6]*use2;
+        double usb1 = R_b2e[1]*use0 + R_b2e[4]*use1 + R_b2e[7]*use2;
+        double usb2 = R_b2e[2]*use0 + R_b2e[5]*use1 + R_b2e[8]*use2;
+
+        double P_srp = nu * P0_SRP * (AU_KM / d_sun) * (AU_KM / d_sun);
+        double deg_ratio = (cfg.sail_area0 > 0.0) ? fmax(0.0, fmin(1.0, A_sail / cfg.sail_area0)) : 1.0;
+        double rs_eff = cfg.rho_spec * (1.0 - cfg.uv_darkening * (1.0 - deg_ratio));
+        double rd_eff = cfg.rho_diff + (cfg.rho_spec - rs_eff) * 0.5;
+        double c_inc = fmax(0.0, 1.0 - cfg.trans - rs_eff);
+
+        if (A_planform > 0.0) {
+            for (int q = 0; q < 4; ++q) {
+                double ndots = q_nrm[q][0]*usb0 + q_nrm[q][1]*usb1 + q_nrm[q][2]*usb2;
+                double sgn = (ndots >= 0.0) ? 1.0 : -1.0;
+                double ns0 = sgn * q_nrm[q][0], ns1 = sgn * q_nrm[q][1], ns2 = sgn * q_nrm[q][2];
+                double cs = fabs(ndots);
+                double c_nrm = 2.0 * rs_eff * cs + (2.0 / 3.0) * rd_eff;
+                double psA = P_srp * q_area[q] * cs;
+
+                double fs0 = psA * (-c_inc * usb0 - c_nrm * ns0);
+                double fs1 = psA * (-c_inc * usb1 - c_nrm * ns1);
+                double fs2 = psA * (-c_inc * usb2 - c_nrm * ns2);
+
+                Fx_b += fs0; Fy_b += fs1; Fz_b += fs2;
+                tx += q_pos[q][1] * fs2 - q_pos[q][2] * fs1;
+                ty += q_pos[q][2] * fs0 - q_pos[q][0] * fs2;
+                tz += q_pos[q][0] * fs1 - q_pos[q][1] * fs0;
+            }
+        }
+
+        // Bus SRP (opaque solar-panel/Al faces: rho_s = 0.15, rho_d = 0.15, trans = 0.0)
+        const double f_areas[3] = {cfg.face_x, cfg.face_y, cfg.face_z};
+        const double f_us[3]    = {usb0, usb1, usb2};
+        double fsb[3] = {0.0, 0.0, 0.0};
+        for (int axis = 0; axis < 3; ++axis) {
+            double cs = fabs(f_us[axis]);
+            double sgn = (f_us[axis] >= 0.0) ? 1.0 : -1.0;
+            double psA = P_srp * f_areas[axis] * cs;
+            double cn = 0.30 * cs + 0.10;
+            fsb[0] += psA * (-0.85 * usb0);
+            fsb[1] += psA * (-0.85 * usb1);
+            fsb[2] += psA * (-0.85 * usb2);
+            fsb[axis] += psA * (-cn * sgn);
+        }
+        Fx_b += fsb[0]; Fy_b += fsb[1]; Fz_b += fsb[2];
+        ty -= cfg.x_bus * fsb[2];
+        tz += cfg.x_bus * fsb[1];
     }
 
-    // 6. Third-Body Sun & Moon
+    // Rotate total Body non-gravitational force (Aero + SRP, in N) -> ECI acceleration (km/s^2)
+    double inv_m_km = 1.0 / (cfg.mass * 1000.0);
+    ax += (R_b2e[0]*Fx_b + R_b2e[1]*Fy_b + R_b2e[2]*Fz_b) * inv_m_km;
+    ay += (R_b2e[3]*Fx_b + R_b2e[4]*Fy_b + R_b2e[5]*Fz_b) * inv_m_km;
+    az += (R_b2e[6]*Fx_b + R_b2e[7]*Fy_b + R_b2e[8]*Fz_b) * inv_m_km;
+
+    // 6. Third-Body Sun & Moon Tidal Perturbations
     {
         double r_SC_S[3] = {r_S[0] - r[0], r_S[1] - r[1], r_S[2] - r[2]};
         double d_SCS = sqrt(r_SC_S[0]*r_SC_S[0] + r_SC_S[1]*r_SC_S[1] + r_SC_S[2]*r_SC_S[2]);
@@ -549,27 +687,62 @@ __device__ void orbital_dynamics_rhs(
         az += MU_MOON * (r_SC_M[2] * inv_scm3 - r_M[2] * inv_m3);
     }
 
-    dydt[0] = v[0]; dydt[1] = v[1]; dydt[2] = v[2];
-    dydt[3] = ax;   dydt[4] = ay;   dydt[5] = az;
-    for (int k = 6; k < 13; ++k) dydt[k] = 0.0;
-    dydt[13] = (y[13] > 0.0) ? (cfg.atox_rate_coeff * n_O * v_mag_m) : 0.0;
+    // 7. Translational, Quaternion Kinematic, Euler Rotational, and ATOX State Derivatives
+    dydt[0] = v[0];
+    dydt[1] = v[1];
+    dydt[2] = v[2];
+    dydt[3] = ax;
+    dydt[4] = ay;
+    dydt[5] = az;
+
+    dydt[6] = -0.5 * (q1 * wx + q2 * wy + q3 * wz);
+    dydt[7] =  0.5 * (q0 * wx + q2 * wz - q3 * wy);
+    dydt[8] =  0.5 * (q0 * wy + q3 * wx - q1 * wz);
+    dydt[9] =  0.5 * (q0 * wz + q1 * wy - q2 * wx);
+
+    double Hx = cfg.I_xx * wx, Hy = cfg.I_yy * wy, Hz = cfg.I_zz * wz;
+    dydt[10] = (tx - (wy * Hz - wz * Hy)) / cfg.I_xx;
+    dydt[11] = (ty - (wz * Hx - wx * Hz)) / cfg.I_yy;
+    dydt[12] = (tz - (wx * Hy - wy * Hx)) / cfg.I_zz;
+
+    dydt[13] = (A_sail > 0.0) ? (cfg.atox_rate_coeff * n_O * vmag * atox_flux_factor) : 0.0;
 }
 
-__device__ double compute_aeff_now(double t, const double y[14], const RunConfig& cfg, const AtmoGridMeta& grid) {
+__device__ double compute_aeff_and_geod_now(
+    double t, const double y[14], const RunConfig& cfg, const AtmoGridMeta& grid, double& alt_geod_out)
+{
     double jd = cfg.jd0 + t / 86400.0;
     double gmst = compute_gmst(jd);
-    double r_S[3];
-    compute_solar_pos(jd, r_S);
-    double rho, T_atm, n_O;
-    sample_atmosphere_4d(grid, jd, y, gmst, rho, T_atm, n_O);
-    double v_rel[3] = {y[3] + OMEGA_Z * y[1], y[4] - OMEGA_Z * y[0], y[5]};
-    double v_mag_m = sqrt(v_rel[0]*v_rel[0] + v_rel[1]*v_rel[1] + v_rel[2]*v_rel[2]) * 1000.0;
-    double P_dyn = 0.5 * (rho * cfg.weather_mult) * v_mag_m * v_mag_m;
-    double warp = fmax(0.75, 1.0 - cfg.k_warp * (P_dyn / cfg.E_eff));
-    double cos_a = 0.5;
+    double rho_raw, T_atm, n_O, R_spec_loc;
+    sample_atmosphere_4d(grid, jd, y, gmst, rho_raw, T_atm, n_O, R_spec_loc, alt_geod_out);
+
     double R_b2e[9];
-    get_attitude_dcm(y, cfg, rho, r_S, jd, R_b2e, cos_a);
-    return fmax(0.0, y[13]) * warp * cfg.dihedral_factor * cos_a;
+    quat_to_dcm(y[6], y[7], y[8], y[9], R_b2e);
+
+    double vre0 = (y[3] + OMEGA_Z * y[1]) * 1000.0;
+    double vre1 = (y[4] - OMEGA_Z * y[0]) * 1000.0;
+    double vre2 = y[5] * 1000.0;
+    double vrb0 = R_b2e[0]*vre0 + R_b2e[3]*vre1 + R_b2e[6]*vre2;
+    double vrb1 = R_b2e[1]*vre0 + R_b2e[4]*vre1 + R_b2e[7]*vre2;
+    double vrb2 = R_b2e[2]*vre0 + R_b2e[5]*vre1 + R_b2e[8]*vre2;
+    double vmag = fmax(1.0, sqrt(vrb0*vrb0 + vrb1*vrb1 + vrb2*vrb2));
+    double uv0 = vrb0 / vmag, uv1 = vrb1 / vmag, uv2 = vrb2 / vmag;
+
+    double P_dyn = 0.5 * (rho_raw * cfg.weather_mult) * vmag * vmag;
+    double warp = (cfg.E_eff > 0.0) ? fmax(0.75, 1.0 - cfg.k_warp * (P_dyn / cfg.E_eff)) : 1.0;
+    double A_planform = fmax(0.0, y[13]) * warp * cfg.crease_factor;
+
+    double cb = cos(cfg.sail_cant_rad), sb = sin(cfg.sail_cant_rad);
+    double c0 = fabs(cb * uv0 + sb * uv1);
+    double c1 = fabs(cb * uv0 - sb * uv1);
+    double c2 = fabs(cb * uv0 + sb * uv2);
+    double c3 = fabs(cb * uv0 - sb * uv2);
+    return 0.25 * A_planform * (
+        (1.0 + cfg.quad_asym) * c0 +
+        (1.0 - cfg.quad_asym) * c1 +
+        (1.0 + 0.5 * cfg.quad_asym) * c2 +
+        (1.0 - 0.5 * cfg.quad_asym) * c3
+    );
 }
 
 __global__ void rkf45_batch_kernel(
@@ -584,10 +757,12 @@ __global__ void rkf45_batch_kernel(
     double y[14] = {
         cfg.r0[0], cfg.r0[1], cfg.r0[2],
         cfg.v0[0], cfg.v0[1], cfg.v0[2],
-        1.0, 0.0, 0.0, 0.0,
-        0.0, 0.0, 0.0,
+        cfg.q0[0], cfg.q0[1], cfg.q0[2], cfg.q0[3],
+        cfg.w0[0], cfg.w0[1], cfg.w0[2],
         cfg.sail_area0
     };
+    double qn0 = rsqrt(fmax(1e-30, y[6]*y[6] + y[7]*y[7] + y[8]*y[8] + y[9]*y[9]));
+    y[6] *= qn0; y[7] *= qn0; y[8] *= qn0; y[9] *= qn0;
 
     const double a[6] = {0.0, 0.25, 0.375, 12.0/13.0, 1.0, 0.5};
     const double b[6][5] = {
@@ -602,18 +777,19 @@ __global__ void rkf45_batch_kernel(
     const double c5[6] = {16.0/135.0, 0.0, 6656.0/12825.0, 28561.0/56430.0, -9.0/50.0, 2.0/55.0};
 
     double t = 0.0;
-    double h = 30.0;
+    double h = 10.0;
     double f[6][14];
     double y_in[14];
-    double crash_r2 = (RE_KM + 100.0) * (RE_KM + 100.0);
 
     double sample_dt = (n_samples > 1) ? (cfg.tf_sec / (double)(n_samples - 1)) : cfg.tf_sec;
     int next_sample = 0;
     if (out_t_years && n_samples > 0) {
+        double alt0_geod = 0.0;
+        double aeff0 = compute_aeff_and_geod_now(0.0, y, cfg, grid, alt0_geod);
         out_t_years[idx * n_samples] = 0.0;
-        out_alt_km[idx * n_samples]  = sqrt(y[0]*y[0]+y[1]*y[1]+y[2]*y[2]) - RE_KM;
+        out_alt_km[idx * n_samples]  = alt0_geod;
         out_area_m2[idx * n_samples] = y[13];
-        out_aeff_m2[idx * n_samples] = compute_aeff_now(0.0, y, cfg, grid);
+        out_aeff_m2[idx * n_samples] = aeff0;
         next_sample = 1;
     }
 
@@ -628,17 +804,27 @@ __global__ void rkf45_batch_kernel(
             orbital_dynamics_rhs(t_in, y_in, cfg, grid, f[i]);
         }
 
-        double te_max = 0.0, ymax = 1.0;
+        // Component-wise physical scaling for coupled orbital + attitude error control
+        double r_scale = fmax(6378.137, sqrt(y[0]*y[0] + y[1]*y[1] + y[2]*y[2]));
+        double w_scale = 1.0e4 * fmax(0.05, sqrt(y[10]*y[10] + y[11]*y[11] + y[12]*y[12]));
+        double a_scale = 1.0e4 * fmax(0.1, cfg.sail_area0);
+        const double scales[14] = {
+            r_scale, r_scale, r_scale,
+            750.0,   750.0,   750.0,
+            1.0e4,   1.0e4,   1.0e4,   1.0e4,
+            w_scale, w_scale, w_scale,
+            a_scale
+        };
+
+        double err_ratio = 0.0;
         for (int m = 0; m < 14; ++m) {
             double te_m = 0.0;
             for (int i = 0; i < 6; ++i) te_m += h * f[i][m] * (c4[i] - c5[i]);
-            te_max = fmax(te_max, fabs(te_m));
-            ymax   = fmax(ymax, fabs(y[m]));
+            err_ratio = fmax(err_ratio, fabs(te_m) / (cfg.tol * scales[m]));
         }
-        double te_allowed = cfg.tol * ymax;
-        double delta = 0.9 * pow(te_allowed / (te_max + 1e-30), 0.2);
+        double delta = fmax(0.1, fmin(4.0, 0.9 * pow(1.0 / (err_ratio + 1e-30), 0.2)));
 
-        if (te_max <= te_allowed) {
+        if (err_ratio <= 1.0) {
             double h_step = fmin(h, cfg.tf_sec - t);
             t += h_step;
             for (int m = 0; m < 14; ++m) {
@@ -646,27 +832,35 @@ __global__ void rkf45_batch_kernel(
                 for (int i = 0; i < 6; ++i) inc += f[i][m] * c5[i];
                 y[m] += h_step * inc;
             }
+            double qn = rsqrt(fmax(1e-30, y[6]*y[6] + y[7]*y[7] + y[8]*y[8] + y[9]*y[9]));
+            y[6] *= qn; y[7] *= qn; y[8] *= qn; y[9] *= qn;
             y[13] = fmax(0.0, y[13]);
 
-            double r2 = y[0]*y[0] + y[1]*y[1] + y[2]*y[2];
+            double jd_now = cfg.jd0 + t / 86400.0;
+            double gmst_now = compute_gmst(jd_now);
+            double alt_geod_now, lat_now, lon_now;
+            compute_wgs84_geodetic(y, gmst_now, alt_geod_now, lat_now, lon_now);
+
             while (out_t_years && next_sample < n_samples && t >= next_sample * sample_dt) {
+                double dummy_alt = 0.0;
+                double aeff_now = compute_aeff_and_geod_now(t, y, cfg, grid, dummy_alt);
                 out_t_years[idx * n_samples + next_sample] = t / (365.25 * 86400.0);
-                out_alt_km[idx * n_samples + next_sample]  = sqrt(r2) - RE_KM;
+                out_alt_km[idx * n_samples + next_sample]  = alt_geod_now;
                 out_area_m2[idx * n_samples + next_sample] = y[13];
-                out_aeff_m2[idx * n_samples + next_sample] = compute_aeff_now(t, y, cfg, grid);
+                out_aeff_m2[idx * n_samples + next_sample] = aeff_now;
                 next_sample++;
             }
-            if (r2 < crash_r2) break;
+            if (alt_geod_now <= 100.0) break;
         }
-        h = fmin(delta * h, 4.0 * h);
-        if (h < 1e-4) break;
+        h = fmin(60.0, delta * h);
+        if (h < 1e-5) break;
     }
 
     out_deorbit_years[idx] = t / (365.25 * 86400.0);
     if (out_t_years) {
-        double final_alt  = sqrt(y[0]*y[0]+y[1]*y[1]+y[2]*y[2]) - RE_KM;
-        double final_t    = t / (365.25 * 86400.0);
-        double final_aeff = compute_aeff_now(t, y, cfg, grid);
+        double final_alt = 0.0;
+        double final_aeff = compute_aeff_and_geod_now(t, y, cfg, grid, final_alt);
+        double final_t = t / (365.25 * 86400.0);
         while (next_sample < n_samples) {
             out_t_years[idx * n_samples + next_sample] = final_t;
             out_alt_km[idx * n_samples + next_sample]  = final_alt;
@@ -682,28 +876,30 @@ extern "C" int launch_rkf45_batch(
     int n_days, int n_alt, int n_lat, int n_lst,
     double grid_jd0, double dt_days,
     const double* h_alt_nodes, const float* h_rho_grid,
-    const float* h_temp_grid, const float* h_no_grid,
+    const float* h_temp_grid, const float* h_no_grid, const float* h_rspec_grid,
     int n_samples, double* h_out_deorbit,
     double* h_out_t, double* h_out_alt, double* h_out_area, double* h_out_aeff)
 {
     RunConfig* d_configs = nullptr;
     double* d_alt_nodes = nullptr;
-    float *d_rho = nullptr, *d_temp = nullptr, *d_no = nullptr;
+    float *d_rho = nullptr, *d_temp = nullptr, *d_no = nullptr, *d_rspec = nullptr;
     double *d_deorbit = nullptr, *d_t = nullptr, *d_alt = nullptr, *d_area = nullptr, *d_aeff = nullptr;
 
     size_t grid_elems = (size_t)n_days * (size_t)n_alt * (size_t)n_lat * (size_t)n_lst;
     cudaMalloc(&d_configs, n_runs * sizeof(RunConfig));
     cudaMalloc(&d_alt_nodes, n_alt * sizeof(double));
-    cudaMalloc(&d_rho,  grid_elems * sizeof(float));
-    cudaMalloc(&d_temp, grid_elems * sizeof(float));
-    cudaMalloc(&d_no,   grid_elems * sizeof(float));
+    cudaMalloc(&d_rho,   grid_elems * sizeof(float));
+    cudaMalloc(&d_temp,  grid_elems * sizeof(float));
+    cudaMalloc(&d_no,    grid_elems * sizeof(float));
+    cudaMalloc(&d_rspec, grid_elems * sizeof(float));
     cudaMalloc(&d_deorbit, n_runs * sizeof(double));
 
     cudaMemcpy(d_configs, h_configs, n_runs * sizeof(RunConfig), cudaMemcpyHostToDevice);
     cudaMemcpy(d_alt_nodes, h_alt_nodes, n_alt * sizeof(double), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_rho,  h_rho_grid,  grid_elems * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_temp, h_temp_grid, grid_elems * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_no,   h_no_grid,   grid_elems * sizeof(float), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_rho,   h_rho_grid,   grid_elems * sizeof(float), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_temp,  h_temp_grid,  grid_elems * sizeof(float), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_no,    h_no_grid,    grid_elems * sizeof(float), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_rspec, h_rspec_grid, grid_elems * sizeof(float), cudaMemcpyHostToDevice);
 
     if (n_samples > 0 && h_out_t) {
         size_t s_bytes = (size_t)n_runs * (size_t)n_samples * sizeof(double);
@@ -713,9 +909,11 @@ extern "C" int launch_rkf45_batch(
         cudaMalloc(&d_aeff, s_bytes);
     }
 
-    AtmoGridMeta grid = {n_days, n_alt, n_lat, n_lst, grid_jd0, dt_days, d_alt_nodes, d_rho, d_temp, d_no};
+    AtmoGridMeta grid = {
+        n_days, n_alt, n_lat, n_lst, grid_jd0, dt_days,
+        d_alt_nodes, d_rho, d_temp, d_no, d_rspec
+    };
 
-    // Dynamically query H100 SM count and saturate ALL SMs (default 60 SMs on MIG 40GB)
     cudaDeviceProp prop;
     int num_sms = 60;
     if (cudaGetDeviceProperties(&prop, 0) == cudaSuccess && prop.multiProcessorCount > 0) {
@@ -728,7 +926,6 @@ extern "C" int launch_rkf45_batch(
             n_runs, blocks, block, active_sms, num_sms, 100.0 * active_sms / (double)num_sms);
     fflush(stdout);
 
-    // Maximize L1 cache per SM for 4D NRLMSISE-00 tensor reads
     cudaFuncSetCacheConfig(rkf45_batch_kernel, cudaFuncCachePreferL1);
 
     rkf45_batch_kernel<<<blocks, block>>>(n_runs, d_configs, grid, n_samples, d_deorbit, d_t, d_alt, d_area, d_aeff);
@@ -748,6 +945,7 @@ extern "C" int launch_rkf45_batch(
     }
 
     cudaFree(d_configs); cudaFree(d_alt_nodes);
-    cudaFree(d_rho); cudaFree(d_temp); cudaFree(d_no); cudaFree(d_deorbit);
+    cudaFree(d_rho); cudaFree(d_temp); cudaFree(d_no); cudaFree(d_rspec);
+    cudaFree(d_deorbit);
     return (err == cudaSuccess) ? 0 : (int)err;
 }
