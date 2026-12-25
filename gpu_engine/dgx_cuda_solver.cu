@@ -97,6 +97,13 @@ struct RunConfig {
     double atox_rate_coeff;
     double weather_mult;
     double m_dipole;
+    double r_cp;
+    double dihedral_factor;
+    double k_warp;
+    double tau_capture_mult;
+    double polar_lib_amp;
+    double srp_base_frac;
+    double cd_nom;
     int    aerostable;
     int    gravity_order;
 };
@@ -378,10 +385,10 @@ __device__ void get_attitude_dcm(
     };
 
     double A_sail = fmax(0.01, state[13]);
-    double r_cp = 0.17;
+    double r_cp = cfg.r_cp;
     double rho_eff = rho_local * cfg.weather_mult;
     double P_dyn = 0.5 * rho_eff * v_rel_m * v_rel_m;
-    double tau_aero = P_dyn * 2.2 * A_sail * r_cp;
+    double tau_aero = P_dyn * cfg.cd_nom * A_sail * r_cp;
 
     // SRP torque
     double r_SC[3] = {r[0] - r_S[0], r[1] - r_S[1], r[2] - r_S[2]};
@@ -392,7 +399,7 @@ __device__ void get_attitude_dcm(
     double cy_s = u_wind[2]*u_sun[0] - u_wind[0]*u_sun[2];
     double cz = u_wind[0]*u_sun[1] - u_wind[1]*u_sun[0];
     double sin_sw = sqrt(cx*cx + cy_s*cy_s + cz*cz);
-    double srp_factor = 0.40 + 0.60 * nu * sin_sw;
+    double srp_factor = cfg.srp_base_frac + (1.0 - cfg.srp_base_frac) * nu * sin_sw;
     double tau_srp = P0_SRP * cfg.Cr * A_sail * r_cp * srp_factor;
 
     // GG torque
@@ -407,13 +414,13 @@ __device__ void get_attitude_dcm(
     double tau_disturb = tau_srp + tau_gg + tau_mag;
     double theta_free = acos(0.5);
     double theta_struct = atan(2.2 * 0.025 / r_cp);
-    double tau_cap = 3.0 * tau_disturb;
+    double tau_cap = cfg.tau_capture_mult * tau_disturb;
     double w_aero = (tau_aero * tau_aero) / (tau_cap * tau_cap + tau_aero * tau_aero + 1e-30);
     double cone_rad = theta_free * (1.0 - w_aero) + theta_struct * w_aero;
 
     double u_orb = atan2(r[2] / r_mag, v[2] / v_mag);
     double sin_u = sin(u_orb);
-    double theta_nut = fmin(1.35, cone_rad * (1.0 + 0.11 * sin_u * sin_u * (1.0 - w_aero)));
+    double theta_nut = fmin(1.35, cone_rad * (1.0 + cfg.polar_lib_amp * sin_u * sin_u * (1.0 - w_aero)));
 
     double roll  = 0.25 * cone_rad * sin_u;
     double pitch = asin(fmax(-1.0, fmin(1.0, -sin(theta_nut) * sin_u)));
@@ -495,16 +502,16 @@ __device__ void orbital_dynamics_rhs(
         A_Cd = A_eff_body * Cd_avg;
         if (nominal_sail > 0.0) {
             double P_dyn = 0.5 * rho_eff * v_mag_m * v_mag_m;
-            double warp = fmax(0.75, 1.0 - 2.0e6 * (P_dyn / cfg.E_eff));
-            A_Cd += (0.5 * nominal_sail * warp * 0.90) * Cd_avg;
+            double warp = fmax(0.75, 1.0 - cfg.k_warp * (P_dyn / cfg.E_eff));
+            A_Cd += (0.5 * nominal_sail * warp * cfg.dihedral_factor) * Cd_avg;
         }
     } else {
         double sin2_ax = fmax(0.0, 1.0 - ca_x * ca_x);
         A_Cd = sin2_ax * (cfg.face_y * ca_y * Cd_y + cfg.face_z * ca_z * Cd_z);
         if (nominal_sail > 0.0) {
             double P_dyn = 0.5 * rho_eff * v_mag_m * v_mag_m;
-            double warp = fmax(0.75, 1.0 - 2.0e6 * (P_dyn / cfg.E_eff));
-            double sail_eff = nominal_sail * warp * 0.90;
+            double warp = fmax(0.75, 1.0 - cfg.k_warp * (P_dyn / cfg.E_eff));
+            double sail_eff = nominal_sail * warp * cfg.dihedral_factor;
             A_Cd += sail_eff * ca_x * Cd_x;
         }
     }
@@ -570,13 +577,13 @@ __device__ double compute_aeff_now(double t, const double y[14], const RunConfig
     double v_rel[3] = {y[3] + OMEGA_Z * y[1], y[4] - OMEGA_Z * y[0], y[5]};
     double v_mag_m = sqrt(v_rel[0]*v_rel[0] + v_rel[1]*v_rel[1] + v_rel[2]*v_rel[2]) * 1000.0;
     double P_dyn = 0.5 * (rho * cfg.weather_mult) * v_mag_m * v_mag_m;
-    double warp = fmax(0.75, 1.0 - 2.0e6 * (P_dyn / cfg.E_eff));
+    double warp = fmax(0.75, 1.0 - cfg.k_warp * (P_dyn / cfg.E_eff));
     double cos_a = 0.5;
     if (cfg.aerostable != 0) {
         double R_b2e[9];
         get_attitude_dcm(y, cfg, rho, r_S, jd, R_b2e, cos_a);
     }
-    return fmax(0.0, y[13]) * warp * 0.90 * cos_a;
+    return fmax(0.0, y[13]) * warp * cfg.dihedral_factor * cos_a;
 }
 
 __global__ void rkf45_batch_kernel(

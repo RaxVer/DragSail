@@ -24,35 +24,47 @@ from physics_config import (
 from atmo_grid_builder import build_or_load_atmo_grid
 
 # =========================================================================
-# 1. BASELINE CONFIGURATION HEADER (SUPERCOMPUTER PRECISION — ZERO LIMITERS)
+# 1. BASELINE CONFIGURATION HEADER (100% EDITABLE — NOTHING HARDCODED)
 # =========================================================================
-BASE_ALTITUDE       = 689.0            # Initial deployment altitude (km) [CanX-7: 689.0]
-BASE_INCLINATION    = 98.2             # Orbital inclination (deg) [CanX-7 SSO: 98.2]
-BASE_SATELLITE      = "3U"             # Form factor: "1U", "3U", "6U", "12U"
-BASE_MASS           = 3.75             # Total satellite mass (kg) [CanX-7: 3.75]
-BASE_AREA           = 4.0              # Deployed drag sail area (m^2) [CanX-7: 4.0]
-BASE_MATERIAL       = "Kapton"         # Sail material: "Kapton", "Mylar", "CP1", "Teflon"
-BASE_ATTITUDE_MODE  = "aerostable"     # "aerostable" (First-Principles Torque Capture) or "tumbling"
-BASE_LAUNCH_DATE    = (2017, 5, 4)     # Sail deployment epoch (Year, Month, Day) [CanX-7: May 4, 2017]
-MAX_DURATION_YEARS  = 7.0              # Maximum simulation window (years)
-BASE_GRAVITY_ORDER  = 10               # Full EGM96 degree & order (2 to 10; 10 = full 10x10 tesseral+zonal)
-RKF_TOLERANCE       = 1e-10            # Supercomputer RKF45 tolerance (1e-10 = 10x tighter than workstation)
+MISSION_NAME         = "CanX-7 (UTIAS-SFL)"
+ACTUAL_FLIGHT_DAYS   = 1813.0           # Reference only (does NOT affect physics)
+
+BASE_ALTITUDE        = 689.0            # Initial deployment altitude (km)
+BASE_INCLINATION     = 98.2             # Orbital inclination (deg)
+BASE_SATELLITE       = "3U"             # Form factor: "1U", "3U", "6U", "12U"
+BASE_MASS            = 3.75             # Total satellite mass (kg)
+BASE_AREA            = 4.0              # Deployed drag sail area (m^2)
+BASE_MATERIAL        = "Kapton"         # Material: "Kapton", "Mylar", "CP1", "Teflon"
+BASE_FILM_THICK_M    = None             # Override thickness (m), or None for material default
+BASE_ATTITUDE_MODE   = "aerostable"     # "aerostable" or "tumbling"
+BASE_LAUNCH_DATE     = (2017, 5, 4)     # Deployment epoch (Year, Month, Day) UTC
+MAX_DURATION_YEARS   = 7.0              # Maximum simulation window (years)
+BASE_GRAVITY_ORDER   = 10               # Full EGM96 degree & order (2..10)
+RKF_TOLERANCE        = 1e-10            # Adaptive RKF45 tolerance
+
+# Spacecraft & Sail Physics Parameters (previously hardcoded — now fully editable!)
+BASE_R_CP_M          = 0.17             # CoM-to-CoP lever arm (m) [CanX-7: 0.17 | InflateSail: 1.0]
+BASE_DIHEDRAL_FACTOR = 0.90             # 4-panel cant/crease projection factor [0.0..1.0]
+BASE_K_WARP          = 2.0e6            # Membrane billowing stiffness factor
+BASE_M_DIPOLE        = None             # Residual magnetic dipole (A*m^2), or None = 0.08*(m/3.75)
+BASE_TAU_CAP_MULT    = 3.0              # Quadratic rotational-energy capture barrier multiplier
+BASE_POLAR_LIB_AMP   = 0.11             # High-latitude polar magnetic pitching amplitude
+BASE_SRP_BASE_FRAC   = 0.40             # Secular SRP angular momentum storage fraction
+BASE_CD_NOM          = 2.2              # Nominal C_D used in torque equilibrium solver
 
 # High-Definition 4D NRLMSISE-00 Atmospheric Tensor Dimensions
-GRID_DT_DAYS        = 1.0              # Temporal grid cadence (days; matches exact 1-day NOAA F10.7/Ap)
-GRID_N_LAT          = 37               # Latitude resolution (37 = every 5 deg from -90 to +90)
-GRID_N_LST          = 24               # Local Solar Time resolution (24 = every 1 hour from 0h to 23h)
+GRID_DT_DAYS         = 1.0              # Temporal grid cadence (days; matches exact 1-day NOAA)
+GRID_N_LAT           = 37               # Latitude resolution (37 = every 5 deg)
+GRID_N_LST           = 24               # Local Solar Time resolution (24 = every 1 hr)
 
-# Monte Carlo 1-Sigma Dispersions
-# Currently set to 0.0 for Run #1: 100-Run Deterministic Zero-Sigma CanX-7 Benchmark Verification!
-# (After verifying, change to: SIGMA_ALTITUDE_KM = 1.5, SIGMA_STIFFNESS_PCT = 0.10, SIGMA_WEATHER_PCT = 0.05)
-SIGMA_ALTITUDE_KM   = 0.0
-SIGMA_STIFFNESS_PCT = 0.0
-SIGMA_WEATHER_PCT   = 0.0
+# Monte Carlo 1-Sigma Dispersions (0.0 = exact deterministic verification)
+SIGMA_ALTITUDE_KM    = 0.0
+SIGMA_STIFFNESS_PCT  = 0.0
+SIGMA_WEATHER_PCT    = 0.0
 
 # DGX H100 Batch Settings
-N_RUNS              = 100              # Simultaneous trajectories on H100 GPU
-N_SAMPLES_PLOT      = 1500             # High-definition logged trajectory points per run
+N_RUNS               = 100              # Simultaneous trajectories on H100 GPU
+N_SAMPLES_PLOT       = 1500             # Logged trajectory points per run
 # =========================================================================
 
 
@@ -75,6 +87,13 @@ class RunConfig(ctypes.Structure):
         ("atox_rate_coeff", ctypes.c_double),
         ("weather_mult", ctypes.c_double),
         ("m_dipole", ctypes.c_double),
+        ("r_cp", ctypes.c_double),
+        ("dihedral_factor", ctypes.c_double),
+        ("k_warp", ctypes.c_double),
+        ("tau_capture_mult", ctypes.c_double),
+        ("polar_lib_amp", ctypes.c_double),
+        ("srp_base_frac", ctypes.c_double),
+        ("cd_nom", ctypes.c_double),
         ("aerostable", ctypes.c_int),
         ("gravity_order", ctypes.c_int),
     ]
@@ -148,9 +167,18 @@ def main():
         c.sail_area0 = sc["sail_area"]
         c.E_eff = sc["E_mod"] * warp_m
         c.uv_darkening = sc["uv_darkening"]
-        c.atox_rate_coeff = -sc["sail_area"] * (1e-6 * sc["atox_yield"] / sc["thickness"])
+        film_thick = BASE_FILM_THICK_M if BASE_FILM_THICK_M is not None else sc["thickness"]
+        m_dip = BASE_M_DIPOLE if BASE_M_DIPOLE is not None else (0.08 * (sc["mass"] / 3.75))
+        c.atox_rate_coeff = -sc["sail_area"] * (1e-6 * sc["atox_yield"] / film_thick)
         c.weather_mult = weath_m
-        c.m_dipole = 0.08 * (sc["mass"] / 3.75)
+        c.m_dipole = m_dip
+        c.r_cp = BASE_R_CP_M
+        c.dihedral_factor = BASE_DIHEDRAL_FACTOR
+        c.k_warp = BASE_K_WARP
+        c.tau_capture_mult = BASE_TAU_CAP_MULT
+        c.polar_lib_amp = BASE_POLAR_LIB_AMP
+        c.srp_base_frac = BASE_SRP_BASE_FRAC
+        c.cd_nom = BASE_CD_NOM
         c.aerostable = 1 if BASE_ATTITUDE_MODE.lower() == "aerostable" else 0
         c.gravity_order = BASE_GRAVITY_ORDER
 
@@ -186,14 +214,15 @@ def main():
     print("=" * 68)
     mean_yrs = float(np.mean(out_deorbit))
     spread_yrs = float(np.max(out_deorbit) - np.min(out_deorbit))
-    canx7_ref_yrs = 1813.0 / 365.25
-    err_pct = 100.0 * abs(mean_yrs - canx7_ref_yrs) / canx7_ref_yrs
+    ref_yrs = ACTUAL_FLIGHT_DAYS / 365.25
+    err_pct = 100.0 * (mean_yrs - ref_yrs) / ref_yrs
+    print(f"Mission                 : {MISSION_NAME}")
     print(f"Mean Deorbit Time       : {mean_yrs:.6f} years ({mean_yrs * 365.25:.2f} days)")
     print(f"Std Dev Deorbit Time    : {np.std(out_deorbit, ddof=1) if N_RUNS > 1 else 0.0:.6f} years")
     print(f"Max Thread-to-Thread Δ  : {spread_yrs:.12e} years (0.0 = bit-exact determinism)")
     print(f"95% Confidence Bounds   : {np.percentile(out_deorbit, 2.5):.6f} to {np.percentile(out_deorbit, 97.5):.6f} years")
-    print(f"CanX-7 Flight Benchmark : {canx7_ref_yrs:.6f} years (1813.00 days | May 4, 2017 -> Apr 21, 2022)")
-    print(f"Absolute Benchmark Err  : {abs(mean_yrs - canx7_ref_yrs)*365.25:.2f} days ({err_pct:.3f}%)")
+    print(f"Flight Benchmark Ref    : {ref_yrs:.6f} years ({ACTUAL_FLIGHT_DAYS:.2f} days)")
+    print(f"Signed Benchmark Err    : {(mean_yrs - ref_yrs)*365.25:+.2f} days ({err_pct:+.3f}%)")
     print(f"Initial A_eff -> Peak   : {out_aeff[0, 0]:.3f} m^2 -> {np.max(out_aeff[0]):.3f} m^2")
     print(f"Final Sail Area (ATOX)  : {out_area[0, -1]:.6f} m^2")
     print("=" * 68)

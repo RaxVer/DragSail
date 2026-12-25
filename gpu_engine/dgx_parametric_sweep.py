@@ -94,6 +94,13 @@ def main():
         c.atox_rate_coeff = -sc["sail_area"] * (1e-6 * sc["atox_yield"] / sc["thickness"])
         c.weather_mult = 1.0
         c.m_dipole = 0.08 * (sc["mass"] / 3.75)
+        c.r_cp = 0.17
+        c.dihedral_factor = 0.90
+        c.k_warp = 2.0e6
+        c.tau_capture_mult = 3.0
+        c.polar_lib_amp = 0.11
+        c.srp_base_frac = 0.40
+        c.cd_nom = 2.2
         c.aerostable = 1
         c.gravity_order = BASE_GRAVITY_ORDER
 
