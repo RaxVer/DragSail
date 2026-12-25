@@ -33,6 +33,7 @@ from dgx_monte_carlo import RunConfig, compile_cuda_if_needed, bind_cuda_library
 N_RUNS_PER_MISSION  = 100
 BASE_GRAVITY_ORDER  = 10
 RKF_TOLERANCE       = 1e-10
+ATMO_MODEL          = "nrlmsis21"            # "nrlmsis21" (USNRL 2023, default) or "nrlmsise00" (legacy)
 GRID_DT_DAYS        = 1.0
 GRID_N_LAT          = 37
 GRID_N_LST          = 24
@@ -59,7 +60,7 @@ MISSIONS = [
     },
     {
         "name": "InflateSail (Surrey/QB50)",
-        "sat": "3U", "mass": 3.20, "area": 10.0, "material": "PEN", "r_cp": 1.00,
+        "sat": "3U", "mass": 3.20, "area": 9.61, "material": "PEN", "r_cp": 1.00,  # Exact 3.1m x 3.1m sail
         "alt_km": 505.0, "inc_deg": 97.44,
         "deploy_date": (2017, 6, 23), "grid_date": (2017, 5, 4),
         "grid_years": 7.0, "max_years": 1.0,
@@ -94,7 +95,8 @@ def main():
         deploy_jd0 = datetime_to_jd(*m["deploy_date"])
         grid = build_or_load_atmo_grid(
             repo_root, grid_jd0, m["grid_years"],
-            dt_days=GRID_DT_DAYS, n_lat=GRID_N_LAT, n_lst=GRID_N_LST
+            dt_days=GRID_DT_DAYS, n_lat=GRID_N_LAT, n_lst=GRID_N_LST,
+            model_name=ATMO_MODEL,
         )
         r_cp = m.get("r_cp", 0.17)
         sc = get_spacecraft_params(

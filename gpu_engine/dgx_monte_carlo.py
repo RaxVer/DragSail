@@ -55,7 +55,8 @@ BASE_C_STRUCT        = 1.0e-7                # Viscoelastic boom/mast structural
 BASE_INIT_EULER_DEG  = (35.0, -25.0, 15.0)   # Deployment attitude offset wrt wind triad (roll, pitch, yaw deg)
 BASE_W0_DEG_S        = (1.2, -0.9, 0.7)      # Post-deployment tip-off body angular rates (wx, wy, wz deg/s)
 
-# High-Definition 4-Channel Multi-Species NRLMSISE-00 Tensor Dimensions
+# High-Definition 4-Channel Multi-Species Thermospheric Tensor Dimensions
+ATMO_MODEL           = "nrlmsis21"           # "nrlmsis21" (USNRL 2023, default) or "nrlmsise00" (legacy)
 GRID_DT_DAYS         = 1.0                   # Temporal cadence (days; matches exact 1-day NOAA database)
 GRID_N_LAT           = 37                    # Geodetic latitude nodes (37 = every 5 deg)
 GRID_N_LST           = 24                    # Local Solar Time nodes (24 = every 1 hr)
@@ -147,7 +148,8 @@ def main():
     jd0 = datetime_to_jd(*BASE_LAUNCH_DATE)
     grid = build_or_load_atmo_grid(
         repo_root, jd0, MAX_DURATION_YEARS,
-        dt_days=GRID_DT_DAYS, n_lat=GRID_N_LAT, n_lst=GRID_N_LST
+        dt_days=GRID_DT_DAYS, n_lat=GRID_N_LAT, n_lst=GRID_N_LST,
+        model_name=ATMO_MODEL,
     )
     sc = get_spacecraft_params(
         BASE_SATELLITE, BASE_MASS, BASE_AREA, BASE_MATERIAL,

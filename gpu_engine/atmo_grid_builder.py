@@ -1,16 +1,20 @@
 """
 atmo_grid_builder.py
 ====================
-Builds and caches the 4D Multi-Species NRLMSISE-00 thermospheric tensor
+Builds and caches the 4D Multi-Species thermospheric tensor
 (Day, Geodetic Altitude, Geodetic Latitude, Local Solar Time) across all 224 CPU cores
-using the exact NOAA/CelesTrak daily space weather records.
+using the exact flare-filtered NOAA/CelesTrak daily space weather records.
+
+Supported Thermospheric Models:
+  - "nrlmsis21"  (DEFAULT) : U.S. Naval Research Laboratory NRLMSIS 2.1 (2023) via pymsis
+                             Calibrated against CHAMP, GRACE, Swarm, GOCE, SABER (all 9 species incl. NO)
+  - "nrlmsise00" (LEGACY)  : Classic NRLMSISE-00 (2001) via nrlmsise00 (for paper A/B ablation)
 
 Stores 4 exact physical channels:
   1. log(rho)   : Total mass density (kg/m^3)
   2. T_atm      : Local thermospheric temperature (K)
   3. log(n_O+1) : Native atomic oxygen number density (atoms/m^3)
   4. R_spec_loc : Exact multi-species specific gas constant k_B * n_tot / rho (J/(kg*K))
-                  computed from all 8 NRLMSISE-00 species (He, O, N2, O2, Ar, H, N, AnomO).
 """
 
 import os
@@ -19,8 +23,9 @@ import math
 from datetime import datetime, timedelta
 from multiprocessing import Pool, cpu_count
 import numpy as np
-from nrlmsise00 import msise_flat
 from physics_config import load_noaa_solar_database, K_BOLTZMANN
+
+DEFAULT_ATMO_MODEL = "nrlmsis21"
 
 
 def _jd_to_cal(jd: float):
@@ -47,31 +52,46 @@ def _jd_to_cal(jd: float):
 
 
 def _eval_day_slice(args):
-    day_idx, jd, f107a, f107, ap, alt_nodes, lat_nodes, lst_nodes = args
+    day_idx, jd, f107a, f107, ap, alt_nodes, lat_nodes, lst_nodes, model_name = args
     year, doy, ut_sec = _jd_to_cal(jd)
-    n_alt = len(alt_nodes)
-    n_lat = len(lat_nodes)
-    n_lst = len(lst_nodes)
-
-    alt_grid, lat_grid, lst_grid = np.meshgrid(alt_nodes, lat_nodes, lst_nodes, indexing="ij")
-    lon_grid = (lst_grid - ut_sec / 3600.0) * 15.0
-    lon_grid = ((lon_grid + 180.0) % 360.0) - 180.0
-
     dt_obj = datetime(year, 1, 1) + timedelta(days=doy - 1, seconds=float(ut_sec))
-    out = msise_flat(dt_obj, alt_grid, lat_grid, lon_grid, f107a, f107, ap)
 
-    # out[..., 0..8]: [He, O, N2, O2, Ar, TotalMass_g_cm3, H, N, AnomO] in cm^-3 and g/cm^3
-    # out[..., 9..10]: [Texo, T_alt] in K
-    rho_kg_m3 = np.maximum(1e-22, out[..., 5] * 1000.0)
-    temp_k = np.maximum(100.0, out[..., 10])
-    nO_m3 = np.maximum(0.0, out[..., 1] * 1e6)
+    if model_name == "nrlmsis21":
+        import pymsis
+        lon_nodes = ((lst_nodes - ut_sec / 3600.0) * 15.0 + 180.0) % 360.0 - 180.0
+        dt64 = np.array([np.datetime64(dt_obj.strftime("%Y-%m-%dT%H:%M:%S"))])
+        # Grid-mode outer product -> shape (1, n_lon, n_lat, n_alt, 11) in SI units
+        raw = pymsis.calculate(
+            dates=dt64,
+            lons=lon_nodes,
+            lats=lat_nodes,
+            alts=alt_nodes,
+            f107s=[f107],
+            f107as=[f107a],
+            aps=[[ap] * 7],
+            version=2.1,
+        )
+        # Reorder (n_lon, n_lat, n_alt, 11) -> (n_alt, n_lat, n_lst, 11)
+        out = np.transpose(raw[0], (2, 1, 0, 3))
+        rho_kg_m3 = np.maximum(1e-22, np.nan_to_num(out[..., 0], nan=1e-22))
+        temp_k = np.maximum(100.0, np.nan_to_num(out[..., 10], nan=300.0))
+        nO_m3 = np.maximum(0.0, np.nan_to_num(out[..., 3], nan=0.0))
+        # Sum all 9 gaseous species in m^-3: N2, O2, O, He, H, Ar, N, AnomO, NO (indices 1..9)
+        n_tot_m3 = np.maximum(1.0, np.sum(np.maximum(0.0, np.nan_to_num(out[..., 1:10], nan=0.0)), axis=-1))
+    else:
+        from nrlmsise00 import msise_flat
+        alt_grid, lat_grid, lst_grid = np.meshgrid(alt_nodes, lat_nodes, lst_nodes, indexing="ij")
+        lon_grid = ((lst_grid - ut_sec / 3600.0) * 15.0 + 180.0) % 360.0 - 180.0
+        out = msise_flat(dt_obj, alt_grid, lat_grid, lon_grid, f107a, f107, ap)
+        rho_kg_m3 = np.maximum(1e-22, out[..., 5] * 1000.0)
+        temp_k = np.maximum(100.0, out[..., 10])
+        nO_m3 = np.maximum(0.0, out[..., 1] * 1e6)
+        n_tot_m3 = np.maximum(
+            1.0,
+            (out[..., 0] + out[..., 1] + out[..., 2] + out[..., 3]
+             + out[..., 4] + out[..., 6] + out[..., 7] + out[..., 8]) * 1e6,
+        )
 
-    # Sum all 8 gaseous species number densities (cm^-3 -> m^-3)
-    n_tot_m3 = np.maximum(
-        1.0,
-        (out[..., 0] + out[..., 1] + out[..., 2] + out[..., 3]
-         + out[..., 4] + out[..., 6] + out[..., 7] + out[..., 8]) * 1e6,
-    )
     r_spec_local = np.clip((K_BOLTZMANN * n_tot_m3) / rho_kg_m3, 250.0, 2500.0)
 
     rho_slice = np.log(rho_kg_m3).astype(np.float32)
@@ -83,19 +103,26 @@ def _eval_day_slice(args):
 
 def build_or_load_atmo_grid(
     repo_root: str, jd0: float, max_years: float,
-    dt_days: float = 1.0, n_lat: int = 37, n_lst: int = 24
+    dt_days: float = 1.0, n_lat: int = 37, n_lst: int = 24,
+    model_name: str = DEFAULT_ATMO_MODEL,
 ):
+    model_key = model_name.lower().strip()
+    if model_key not in ("nrlmsis21", "nrlmsise00"):
+        raise ValueError(f"Unsupported model_name '{model_name}'. Use 'nrlmsis21' or 'nrlmsise00'.")
+
     cache_dir = os.path.join(repo_root, "gpu_engine", "cache")
     os.makedirs(cache_dir, exist_ok=True)
+    tag = "v10_msis21" if model_key == "nrlmsis21" else "v9_ms"
     cache_file = os.path.join(
         cache_dir,
-        f"atmo_v9_ms_jd{jd0:.1f}_yrs{max_years:.2f}_dt{dt_days:.2f}_lat{n_lat}_lst{n_lst}.npz"
+        f"atmo_{tag}_jd{jd0:.1f}_yrs{max_years:.2f}_dt{dt_days:.2f}_lat{n_lat}_lst{n_lst}.npz"
     )
 
     if os.path.exists(cache_file):
-        print(f"[DGX CACHE] Loading 4-channel multi-species NRLMSISE-00 grid from {cache_file} ...")
+        print(f"[DGX CACHE] Loading 4-channel {model_key.upper()} grid from {cache_file} ...")
         z = np.load(cache_file)
         return {
+            "model_name": model_key,
             "n_days": int(z["n_days"]),
             "n_alt": int(z["n_alt"]),
             "n_lat": int(z["n_lat"]),
@@ -127,10 +154,10 @@ def build_or_load_atmo_grid(
         f107 = float(np.interp(jd_d, db["jd"], db["f107"]))
         f107a = float(np.interp(jd_d, db["jd"], db["f107a"]))
         ap = float(np.interp(jd_d, db["jd"], db["ap"]))
-        tasks.append((d, jd_d, f107a, f107, ap, alt_nodes, lat_nodes, lst_nodes))
+        tasks.append((d, jd_d, f107a, f107, ap, alt_nodes, lat_nodes, lst_nodes, model_key))
 
     n_workers = min(cpu_count(), 224)
-    print(f"[DGX BUILD] Evaluating Multi-Species 4D NRLMSISE-00 ({n_days} days x {n_alt} alt x {n_lat} lat x {n_lst} LST) across {n_workers} CPU cores...")
+    print(f"[DGX BUILD] Evaluating Multi-Species 4D {model_key.upper()} ({n_days} days x {n_alt} alt x {n_lat} lat x {n_lst} LST) across {n_workers} CPU cores...")
     t0 = time.time()
 
     rho_grid = np.empty((n_days, n_alt, n_lat, n_lst), dtype=np.float32)
@@ -153,6 +180,7 @@ def build_or_load_atmo_grid(
         rho_grid=rho_grid, temp_grid=temp_grid, no_grid=no_grid, rspec_grid=rspec_grid,
     )
     return {
+        "model_name": model_key,
         "n_days": n_days, "n_alt": n_alt, "n_lat": n_lat, "n_lst": n_lst,
         "jd0": jd0, "dt_days": dt_days,
         "alt_nodes": np.ascontiguousarray(alt_nodes, dtype=np.float64),
