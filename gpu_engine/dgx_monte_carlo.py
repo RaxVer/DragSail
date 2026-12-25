@@ -24,28 +24,35 @@ from physics_config import (
 from atmo_grid_builder import build_or_load_atmo_grid
 
 # =========================================================================
-# 1. BASELINE CONFIGURATION HEADER (EDITABLE — ZERO LIMITERS)
+# 1. BASELINE CONFIGURATION HEADER (SUPERCOMPUTER PRECISION — ZERO LIMITERS)
 # =========================================================================
-BASE_ALTITUDE       = 689.0            # Initial deployment altitude (km)
+BASE_ALTITUDE       = 689.0            # Initial deployment altitude (km) [CanX-7: 689.0]
 BASE_INCLINATION    = 98.2             # Orbital inclination (deg) [CanX-7 SSO: 98.2]
 BASE_SATELLITE      = "3U"             # Form factor: "1U", "3U", "6U", "12U"
 BASE_MASS           = 3.75             # Total satellite mass (kg) [CanX-7: 3.75]
 BASE_AREA           = 4.0              # Deployed drag sail area (m^2) [CanX-7: 4.0]
 BASE_MATERIAL       = "Kapton"         # Sail material: "Kapton", "Mylar", "CP1", "Teflon"
-BASE_ATTITUDE_MODE  = "aerostable"     # "aerostable" (First-Principles Torque Capture)
-BASE_LAUNCH_DATE    = (2017, 5, 4)     # Sail deployment epoch (Year, Month, Day)
-MAX_DURATION_YEARS  = 10.0             # Maximum simulation window (years)
-BASE_GRAVITY_ORDER  = 4                # Zonal gravity order: 2 (J2) or 4 (J2+J3+J4)
-RKF_TOLERANCE       = 1e-9             # RKF45 truncation tolerance (1e-9 = ~48 s step)
+BASE_ATTITUDE_MODE  = "aerostable"     # "aerostable" (First-Principles Torque Capture) or "tumbling"
+BASE_LAUNCH_DATE    = (2017, 5, 4)     # Sail deployment epoch (Year, Month, Day) [CanX-7: May 4, 2017]
+MAX_DURATION_YEARS  = 7.0              # Maximum simulation window (years)
+BASE_GRAVITY_ORDER  = 10               # Full EGM96 degree & order (2 to 10; 10 = full 10x10 tesseral+zonal)
+RKF_TOLERANCE       = 1e-10            # Supercomputer RKF45 tolerance (1e-10 = 10x tighter than workstation)
 
-# Monte Carlo 1-Sigma Dispersions (Set all 3 to 0.0 for deterministic single-point test)
-SIGMA_ALTITUDE_KM   = 1.5              # +/- 1.5 km deployment dispersion
-SIGMA_STIFFNESS_PCT = 0.10             # +/- 10% membrane stiffness dispersion
-SIGMA_WEATHER_PCT   = 0.05             # +/- 5% NRLMSISE-00 density dispersion
+# High-Definition 4D NRLMSISE-00 Atmospheric Tensor Dimensions
+GRID_DT_DAYS        = 1.0              # Temporal grid cadence (days; matches exact 1-day NOAA F10.7/Ap)
+GRID_N_LAT          = 37               # Latitude resolution (37 = every 5 deg from -90 to +90)
+GRID_N_LST          = 24               # Local Solar Time resolution (24 = every 1 hour from 0h to 23h)
 
-# DGX H100 Batch Settings (No Limiters!)
-N_RUNS              = 200              # Simultaneous trajectories on H100 GPU
-N_SAMPLES_PLOT      = 1000             # Logged trajectory points per run
+# Monte Carlo 1-Sigma Dispersions
+# Currently set to 0.0 for Run #1: 100-Run Deterministic Zero-Sigma CanX-7 Benchmark Verification!
+# (After verifying, change to: SIGMA_ALTITUDE_KM = 1.5, SIGMA_STIFFNESS_PCT = 0.10, SIGMA_WEATHER_PCT = 0.05)
+SIGMA_ALTITUDE_KM   = 0.0
+SIGMA_STIFFNESS_PCT = 0.0
+SIGMA_WEATHER_PCT   = 0.0
+
+# DGX H100 Batch Settings
+N_RUNS              = 100              # Simultaneous trajectories on H100 GPU
+N_SAMPLES_PLOT      = 1500             # High-definition logged trajectory points per run
 # =========================================================================
 
 
@@ -103,7 +110,10 @@ def main():
     ]
 
     jd0 = datetime_to_jd(*BASE_LAUNCH_DATE)
-    grid = build_or_load_atmo_grid(repo_root, jd0, MAX_DURATION_YEARS, dt_days=1.0)
+    grid = build_or_load_atmo_grid(
+        repo_root, jd0, MAX_DURATION_YEARS,
+        dt_days=GRID_DT_DAYS, n_lat=GRID_N_LAT, n_lst=GRID_N_LST
+    )
     sc = get_spacecraft_params(BASE_SATELLITE, BASE_MASS, BASE_AREA, BASE_MATERIAL)
     inc = math.radians(BASE_INCLINATION)
 
@@ -171,12 +181,22 @@ def main():
     if rc != 0:
         raise RuntimeError(f"CUDA kernel failed with error code {rc}")
 
-    print("=" * 60)
-    print(f"DGX H100 MONTE CARLO COMPLETE in {elapsed:.2f} seconds ({N_RUNS} runs)")
-    print("=" * 60)
-    print(f"Mean Deorbit Time     : {np.mean(out_deorbit):.4f} years ({np.mean(out_deorbit)*365.25:.1f} days)")
-    print(f"Std Dev Deorbit Time  : {np.std(out_deorbit, ddof=1) if N_RUNS > 1 else 0.0:.4f} years")
-    print(f"95% Confidence Bounds : {np.percentile(out_deorbit, 2.5):.4f} to {np.percentile(out_deorbit, 97.5):.4f} years")
+    print("=" * 68)
+    print(f"DGX H100 BATCH COMPLETE in {elapsed:.2f} seconds ({N_RUNS} simultaneous runs)")
+    print("=" * 68)
+    mean_yrs = float(np.mean(out_deorbit))
+    spread_yrs = float(np.max(out_deorbit) - np.min(out_deorbit))
+    canx7_ref_yrs = 1813.0 / 365.25
+    err_pct = 100.0 * abs(mean_yrs - canx7_ref_yrs) / canx7_ref_yrs
+    print(f"Mean Deorbit Time       : {mean_yrs:.6f} years ({mean_yrs * 365.25:.2f} days)")
+    print(f"Std Dev Deorbit Time    : {np.std(out_deorbit, ddof=1) if N_RUNS > 1 else 0.0:.6f} years")
+    print(f"Max Thread-to-Thread Δ  : {spread_yrs:.12e} years (0.0 = bit-exact determinism)")
+    print(f"95% Confidence Bounds   : {np.percentile(out_deorbit, 2.5):.6f} to {np.percentile(out_deorbit, 97.5):.6f} years")
+    print(f"CanX-7 Flight Benchmark : {canx7_ref_yrs:.6f} years (1813.00 days | May 4, 2017 -> Apr 21, 2022)")
+    print(f"Absolute Benchmark Err  : {abs(mean_yrs - canx7_ref_yrs)*365.25:.2f} days ({err_pct:.3f}%)")
+    print(f"Initial A_eff -> Peak   : {out_aeff[0, 0]:.3f} m^2 -> {np.max(out_aeff[0]):.3f} m^2")
+    print(f"Final Sail Area (ATOX)  : {out_area[0, -1]:.6f} m^2")
+    print("=" * 68)
 
     out_dir = os.path.join(gpu_dir, "results")
     os.makedirs(out_dir, exist_ok=True)

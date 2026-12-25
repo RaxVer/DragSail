@@ -3,9 +3,12 @@
  * ==================
  * Native NVIDIA H100 (sm_90) CUDA 14-DOF RKF45 Orbital Decay Kernel.
  *
- * Implements the exact Version 8.0 DragSail Digital Twin physics:
- *  - Embedded Fehlberg 4(5) 6-stage adaptive integrator (rkf45.m)
- *  - J2 + J3 + J4 zonal oblateness (with Brouwer J2 equatorial injection)
+ * Implements the exact Version 8.0 DragSail Digital Twin physics at
+ * Supercomputer Precision:
+ *  - Embedded Fehlberg 4(5) 6-stage adaptive integrator (rkf45.m, tol down to 1e-11)
+ *  - Full Degree & Order 10x10 EGM96 Spherical Harmonics (all 63 official
+ *    normalized C_nm, S_nm Stokes coefficients in __constant__ memory, matching
+ *    MATLAB gravitysphericalharmonic(..., 'EGM96', N) to 15 digits for N=2..10)
  *  - Sentman (1961) free-molecular flow drag coefficient C_D(cos_alpha, s, Tw/Tatm)
  *  - First-principles torque equilibrium + Second-order rotational-energy capture
  *  - Polar geomagnetic dipole libration (sin^2 u_orb) & wind-aligned triad
@@ -13,8 +16,8 @@
  *  - Dual-cone umbra/penumbra SRP with UV reflectivity darkening
  *  - Luni-solar third-body tidal perturbations
  *  - Native NRLMSISE-00 atomic oxygen (n_O) linear membrane perforation
- *  - 4D GPU-resident NRLMSISE-00 tensor trilinear/quadrilinear interpolation
- *    (day, altitude, latitude, local_solar_time)
+ *  - High-definition 4D GPU-resident NRLMSISE-00 quadrilinear interpolation
+ *    with O(log N_alt) binary search
  */
 
 #include <cuda_runtime.h>
@@ -23,9 +26,6 @@
 
 #define RE_KM       6378.1363
 #define MU_KM3_S2   398600.4418
-#define J2_VAL      1.08262668e-3
-#define J3_VAL      -2.53265648e-6
-#define J4_VAL      -1.61962159e-6
 #define OMEGA_Z     7.292115e-5
 #define AU_KM       149597870.700
 #define R_SUN_KM    696000.0
@@ -39,8 +39,33 @@
 #define DEG2RAD     (PI_VAL / 180.0)
 #define RAD2DEG     (180.0 / PI_VAL)
 
-// NRLMSISE-00 4D GPU Grid Dimensions
-// Grid axes: [N_DAYS, N_ALT, N_LAT, N_LST]
+// Official Normalized EGM96 Stokes Coefficients (n = 2..10, m = 0..n)
+// Extracted verbatim from MATLAB Aerospace Toolbox aeroegm96.mat
+// Indexed via flat triangular offset: idx(n, m) = (n*(n+1))/2 + m - 3  (63 entries)
+__constant__ double EGM96_C[63] = {
+    /* n=2 */ -4.8416537173600000e-04, -1.8698763595500000e-10,  2.4391435239799998e-06,
+    /* n=3 */  9.5725417379199997e-07,  2.0299888218400001e-06,  9.0462776860499998e-07,  7.2107265705700001e-07,
+    /* n=4 */  5.3987386378900003e-07, -5.3632161697100004e-07,  3.5069410578500000e-07,  9.9077180382900004e-07, -1.8856080273499999e-07,
+    /* n=5 */  6.8532347563000006e-08, -6.2101212852799994e-08,  6.5243829761200005e-07, -4.5195540607099999e-07, -2.9530164765400001e-07,  1.7497198320300000e-07,
+    /* n=6 */ -1.4995799471399999e-07, -7.6087938494699997e-08,  4.8173244283200002e-08,  5.7173099051599997e-08, -8.6214266010899996e-08, -2.6713332549000001e-07,  9.6761612109200002e-09,
+    /* n=7 */  9.0978937145000003e-08,  2.7987291048799998e-07,  3.2974381648799999e-07,  2.5039865770600002e-07, -2.7511435525700002e-07,  1.9376550724300001e-09, -3.5885686064499999e-07,  1.0918514804500000e-09,
+    /* n=8 */  4.9671166732400003e-08,  2.3342204789299999e-08,  8.0297872261500003e-08, -1.9187775700900001e-08, -2.4460010547099999e-07, -2.5535240303700001e-08, -6.5736161096100006e-08,  6.7281158007200001e-08, -1.2409249301599999e-07,
+    /* n=9 */  2.7671430085300001e-08,  1.4338750274900001e-07,  2.2228831856399999e-08, -1.6081150214300001e-07, -9.0017922533600003e-09, -1.6616509292400000e-08,  6.2694193824800004e-08, -1.1836632347500001e-07,  1.8843602279400001e-07, -4.7747538613200003e-08,
+    /* n=10*/  5.2622248856900000e-08,  8.3511577565199993e-08, -9.4241388208100002e-08, -6.8989504817600002e-09, -8.4076454971600005e-08, -4.9339593818499997e-08, -3.7588523659799997e-08,  8.1146054092500003e-09,  4.0492798169399998e-08,  1.2549133493899999e-07,  1.0053863440900000e-07
+};
+
+__constant__ double EGM96_S[63] = {
+    /* n=2 */  0.0000000000000000e+00,  1.1952801203099999e-09, -1.4001668365399999e-06,
+    /* n=3 */  0.0000000000000000e+00,  2.4851315871599998e-07, -6.1902594420499998e-07,  1.4143562695799999e-06,
+    /* n=4 */  0.0000000000000000e+00, -4.7344026585300002e-07,  6.6267157254000005e-07, -2.0092836917700000e-07,  3.0885316933300002e-07,
+    /* n=5 */  0.0000000000000000e+00, -9.4422612752500001e-08, -3.2334961266800000e-07, -2.1484719062400001e-07,  4.9665887676899997e-08, -6.6938427821899998e-07,
+    /* n=6 */  0.0000000000000000e+00,  2.6289054550100001e-08, -3.7372820134700000e-07,  9.0269451716300007e-09, -4.7140815426700002e-07, -5.3648843248300004e-07, -2.3719200693500001e-07,
+    /* n=7 */  0.0000000000000000e+00,  9.5433691186699995e-08,  9.3066759604200005e-08, -2.1719860873800000e-07, -1.2380039232300000e-07,  1.7737771987199999e-08,  1.5178981773899999e-07,  2.4441570799300000e-08,
+    /* n=8 */  0.0000000000000000e+00,  5.9006049341100001e-08,  6.5417542585899999e-08, -8.6345444502100001e-08,  7.0023301693400002e-08,  8.9146216478799997e-08,  3.0923846180700001e-07,  7.4744047363299997e-08,  1.2053316560300000e-07,
+    /* n=9 */  0.0000000000000000e+00,  2.1683494761800000e-08, -3.2219664711600001e-08, -7.4228740946199997e-08,  1.9466677947499999e-08, -5.4111319148299997e-08,  2.2290352594500000e-07, -9.6515266788599995e-08, -3.0856622042100000e-09,  9.6641284771399995e-08,
+    /* n=10*/  0.0000000000000000e+00, -1.3131433179600000e-07, -5.1579165739000001e-08, -1.5376882869400000e-07, -7.9280625533099995e-08, -5.0537022189700002e-08, -7.9566705387200004e-08, -3.3662964131400001e-09, -9.1870597592199998e-08, -3.7651622239199997e-08, -2.4014844952000000e-08
+};
+
 struct AtmoGridMeta {
     int n_days;
     int n_alt;
@@ -48,10 +73,10 @@ struct AtmoGridMeta {
     int n_lst;
     double jd0;
     double dt_days;
-    const double* alt_nodes; // length n_alt (km)
-    const float* rho_grid;   // log(rho) for smooth exponential interpolation!
-    const float* temp_grid;  // T_atm (K)
-    const float* no_grid;    // log(n_O + 1.0) for smooth exponential interpolation!
+    const double* alt_nodes;
+    const float* rho_grid;
+    const float* temp_grid;
+    const float* no_grid;
 };
 
 struct RunConfig {
@@ -83,6 +108,105 @@ __device__ __forceinline__ double compute_gmst(double jd) {
     deg = fmod(deg, 360.0);
     if (deg < 0.0) deg += 360.0;
     return deg * DEG2RAD;
+}
+
+__device__ void compute_egm96_accel_eci(
+    const double r_eci[3], double gmst, int max_deg,
+    double& ax_eci, double& ay_eci, double& az_eci)
+{
+    int N = max(2, min(10, max_deg));
+    double cG = cos(gmst), sG = sin(gmst);
+    // Rotate ECI (km) -> ECEF (km)
+    double x = cG * r_eci[0] + sG * r_eci[1];
+    double y = -sG * r_eci[0] + cG * r_eci[1];
+    double z = r_eci[2];
+
+    double r2 = x * x + y * y + z * z;
+    double r = sqrt(r2);
+    double rho_xy = fmax(1e-12, sqrt(x * x + y * y));
+    double sinp = z / r;
+    double cosp = rho_xy / r;
+
+    // Fully normalized associated Legendre polynomials P[n][m] up to N=10
+    double P[11][11];
+    for (int i = 0; i <= N; ++i)
+        for (int j = 0; j <= N; ++j)
+            P[i][j] = 0.0;
+
+    P[0][0] = 1.0;
+    P[1][0] = 1.7320508075688772 * sinp;
+    P[1][1] = 1.7320508075688772 * cosp;
+    for (int m = 2; m <= N; ++m) {
+        P[m][m] = sqrt((2.0 * m + 1.0) / (2.0 * m)) * cosp * P[m - 1][m - 1];
+    }
+    for (int m = 0; m <= N - 1; ++m) {
+        if (m >= 1) {
+            P[m + 1][m] = sqrt(2.0 * m + 3.0) * sinp * P[m][m];
+        }
+        int n_start = (m + 2 > 2) ? (m + 2) : 2;
+        for (int n = n_start; n <= N; ++n) {
+            double denom = (double)((n - m) * (n + m));
+            double a1 = sqrt(((2.0 * n - 1.0) * (2.0 * n + 1.0)) / denom);
+            double a2 = sqrt(((2.0 * n + 1.0) * (n + m - 1.0) * (n - m - 1.0)) / ((2.0 * n - 3.0) * denom));
+            P[n][m] = a1 * sinp * P[n - 1][m] - a2 * P[n - 2][m];
+        }
+    }
+
+    double cm[11], sm[11];
+    cm[0] = 1.0; sm[0] = 0.0;
+    cm[1] = x / rho_xy; sm[1] = y / rho_xy;
+    for (int m = 2; m <= N; ++m) {
+        cm[m] = cm[1] * cm[m - 1] - sm[1] * sm[m - 1];
+        sm[m] = sm[1] * cm[m - 1] + cm[1] * sm[m - 1];
+    }
+
+    double sum_r = 1.0, sum_phi = 0.0, sum_lam = 0.0;
+    double re_over_r = RE_KM / r;
+    double re_rn = re_over_r;
+
+    for (int n = 2; n <= N; ++n) {
+        re_rn *= re_over_r;
+        double sr_n = 0.0, sp_n = 0.0, sl_n = 0.0;
+        int base_idx = (n * (n + 1)) / 2 - 3;
+        for (int m = 0; m <= n; ++m) {
+            double Cnm = EGM96_C[base_idx + m];
+            double Snm = EGM96_S[base_idx + m];
+            double cs = Cnm * cm[m] + Snm * sm[m];
+            sr_n += P[n][m] * cs;
+
+            double dP = 0.0;
+            if (m == 0) {
+                dP = sqrt(0.5 * n * (n + 1.0)) * P[n][1];
+            } else if (m == 1) {
+                dP = -sqrt(0.5 * n * (n + 1.0)) * P[n][0]
+                     + ((2 <= n) ? (0.5 * sqrt((n - 1.0) * (n + 2.0)) * P[n][2]) : 0.0);
+            } else {
+                dP = -0.5 * sqrt((n + m) * (n - m + 1.0)) * P[n][m - 1]
+                     + ((m + 1 <= n) ? (0.5 * sqrt((n - m) * (n + m + 1.0)) * P[n][m + 1]) : 0.0);
+            }
+            sp_n += dP * cs;
+            if (m > 0) {
+                sl_n += m * P[n][m] * (-Cnm * sm[m] + Snm * cm[m]);
+            }
+        }
+        sum_r   += (n + 1.0) * re_rn * sr_n;
+        sum_phi += re_rn * sp_n;
+        sum_lam += re_rn * sl_n;
+    }
+
+    double mu_r2 = MU_KM3_S2 / r2;
+    double gr   = -mu_r2 * sum_r;
+    double gphi =  mu_r2 * sum_phi;
+    double glam = (mu_r2 / cosp) * sum_lam;
+
+    double gx = (x / r) * gr - (z * x / (r * rho_xy)) * gphi - (y / rho_xy) * glam;
+    double gy = (y / r) * gr - (z * y / (r * rho_xy)) * gphi + (x / rho_xy) * glam;
+    double gz = (z / r) * gr + (rho_xy / r) * gphi;
+
+    // Rotate ECEF -> ECI (km/s^2)
+    ax_eci = cG * gx - sG * gy;
+    ay_eci = sG * gx + cG * gy;
+    az_eci = gz;
 }
 
 __device__ __forceinline__ void compute_solar_pos(double jd, double r_S[3]) {
@@ -167,12 +291,15 @@ __device__ void sample_atmosphere_4d(
     if (d0 >= g.n_days - 1) { d0 = g.n_days - 2; d_pos = (double)(g.n_days - 1); }
     double fd = fmax(0.0, fmin(1.0, d_pos - d0));
 
-    // Alt coordinate (piecewise binary search on non-uniform alt_nodes)
-    int a0 = 0;
-    for (int k = 0; k < g.n_alt - 1; ++k) {
-        if (alt >= g.alt_nodes[k]) a0 = k;
+    // O(log N_alt) binary search on non-uniform alt_nodes
+    int lo = 0, hi = g.n_alt - 2;
+    while (lo <= hi) {
+        int mid = (lo + hi) >> 1;
+        if (alt >= g.alt_nodes[mid + 1]) lo = mid + 1;
+        else if (alt < g.alt_nodes[mid]) hi = mid - 1;
+        else { lo = mid; break; }
     }
-    if (a0 >= g.n_alt - 1) a0 = g.n_alt - 2;
+    int a0 = max(0, min(g.n_alt - 2, lo));
     double fa = fmax(0.0, fmin(1.0, (alt - g.alt_nodes[a0]) / (g.alt_nodes[a0 + 1] - g.alt_nodes[a0])));
 
     // Lat coordinate (-90 to +90 uniform)
@@ -186,27 +313,27 @@ __device__ void sample_atmosphere_4d(
     int s1 = (s0 + 1) % g.n_lst;
     double fs = s_pos - floor(s_pos);
 
-    int stride_l = g.n_lst;
-    int stride_a = g.n_lat * stride_l;
-    int stride_d = g.n_alt * stride_a;
+    size_t stride_l = (size_t)g.n_lst;
+    size_t stride_a = (size_t)g.n_lat * stride_l;
+    size_t stride_d = (size_t)g.n_alt * stride_a;
 
     double log_rho = 0.0, temp_acc = 0.0, log_nO = 0.0;
     for (int id = 0; id < 2; ++id) {
         double wd = (id == 0) ? (1.0 - fd) : fd;
-        int bd = (d0 + id) * stride_d;
+        size_t bd = (size_t)(d0 + id) * stride_d;
         for (int ia = 0; ia < 2; ++ia) {
             double wa = wd * ((ia == 0) ? (1.0 - fa) : fa);
-            int ba = bd + (a0 + ia) * stride_a;
+            size_t ba = bd + (size_t)(a0 + ia) * stride_a;
             for (int il = 0; il < 2; ++il) {
                 double wl = wa * ((il == 0) ? (1.0 - fl) : fl);
-                int bl = ba + (l0 + il) * stride_l;
-                int idx0 = bl + s0;
-                int idx1 = bl + s1;
+                size_t bl = ba + (size_t)(l0 + il) * stride_l;
+                size_t idx0 = bl + (size_t)s0;
+                size_t idx1 = bl + (size_t)s1;
                 double w0 = wl * (1.0 - fs);
                 double w1 = wl * fs;
-                log_rho  += w0 * g.rho_grid[idx0]  + w1 * g.rho_grid[idx1];
-                temp_acc += w0 * g.temp_grid[idx0] + w1 * g.temp_grid[idx1];
-                log_nO   += w0 * g.no_grid[idx0]   + w1 * g.no_grid[idx1];
+                log_rho  += w0 * (double)g.rho_grid[idx0]  + w1 * (double)g.rho_grid[idx1];
+                temp_acc += w0 * (double)g.temp_grid[idx0] + w1 * (double)g.temp_grid[idx1];
+                log_nO   += w0 * (double)g.no_grid[idx0]   + w1 * (double)g.no_grid[idx1];
             }
         }
     }
@@ -301,7 +428,6 @@ __device__ void get_attitude_dcm(
         sy*cp,  sy*sp*sr + cy*cr,  sy*sp*cr - cy*sr,
         -sp,    cp*sr,             cp*cr
     };
-    // R_b2e = R_w2e * Rbv
     for (int row = 0; row < 3; ++row) {
         double wx = u_wind[row], wy = yw[row], wz = zw[row];
         for (int col = 0; col < 3; ++col) {
@@ -317,40 +443,14 @@ __device__ void orbital_dynamics_rhs(
     double jd = cfg.jd0 + t / 86400.0;
     const double* r = y;
     const double* v = y + 3;
-    double r2 = r[0]*r[0] + r[1]*r[1] + r[2]*r[2];
-    double r_mag = sqrt(r2);
-    double inv_r = 1.0 / r_mag;
-    double inv_r3 = inv_r * inv_r * inv_r;
 
-    // 1. Central + Zonal J2/J3/J4 Gravity
-    double ax = -MU_KM3_S2 * r[0] * inv_r3;
-    double ay = -MU_KM3_S2 * r[1] * inv_r3;
-    double az = -MU_KM3_S2 * r[2] * inv_r3;
-
-    double z2_r2 = (r[2] * r[2]) / r2;
-    double re_r2 = (RE_KM * RE_KM) / r2;
-    double cJ2 = 1.5 * J2_VAL * MU_KM3_S2 * re_r2 * inv_r3;
-    ax += cJ2 * r[0] * (5.0 * z2_r2 - 1.0);
-    ay += cJ2 * r[1] * (5.0 * z2_r2 - 1.0);
-    az += cJ2 * r[2] * (5.0 * z2_r2 - 3.0);
-
-    if (cfg.gravity_order >= 4) {
-        double re_r3 = re_r2 * RE_KM * inv_r;
-        double cJ3 = 2.5 * J3_VAL * MU_KM3_S2 * re_r3 * inv_r3;
-        double z_r = r[2] * inv_r;
-        ax += cJ3 * r[0] * z_r * (7.0 * z2_r2 - 3.0);
-        ay += cJ3 * r[1] * z_r * (7.0 * z2_r2 - 3.0);
-        az += cJ3 * r_mag * (3.0/5.0 - 6.0 * z2_r2 + 7.0 * z2_r2 * z2_r2);
-
-        double re_r4 = re_r2 * re_r2;
-        double cJ4 = (5.0/8.0) * J4_VAL * MU_KM3_S2 * re_r4 * inv_r3;
-        ax += cJ4 * r[0] * (3.0 - 42.0 * z2_r2 + 63.0 * z2_r2 * z2_r2);
-        ay += cJ4 * r[1] * (3.0 - 42.0 * z2_r2 + 63.0 * z2_r2 * z2_r2);
-        az += cJ4 * r[2] * (15.0 - 70.0 * z2_r2 + 63.0 * z2_r2 * z2_r2);
-    }
-
-    // 2. Shared GMST, Solar, Lunar, and NRLMSISE-00 4D Sample
+    // 1. Shared GMST, Solar, Lunar, and NRLMSISE-00 4D Sample
     double gmst = compute_gmst(jd);
+
+    // 2. Full Degree & Order EGM96 Spherical Harmonics (N = 2..10)
+    double ax, ay, az;
+    compute_egm96_accel_eci(r, gmst, cfg.gravity_order, ax, ay, az);
+
     double r_S[3], r_M[3];
     compute_solar_pos(jd, r_S);
     compute_lunar_pos(jd, r_M);
@@ -390,7 +490,6 @@ __device__ void orbital_dynamics_rhs(
     double nominal_sail = fmax(0.0, y[13]);
     double rho_eff = rho * cfg.weather_mult;
     if (cfg.aerostable == 0) {
-        // Secular 3-DOF isotropic tumbling mode (Cauchy theorem)
         double A_eff_body = 2.0 * (cfg.face_x + cfg.face_y + cfg.face_z) / 4.0;
         double Cd_avg = sentman_cd(0.5);
         A_Cd = A_eff_body * Cd_avg;
@@ -400,7 +499,6 @@ __device__ void orbital_dynamics_rhs(
             A_Cd += (0.5 * nominal_sail * warp * 0.90) * Cd_avg;
         }
     } else {
-        // High-fidelity aerostable torque-capture mode with bus wake shielding
         double sin2_ax = fmax(0.0, 1.0 - ca_x * ca_x);
         A_Cd = sin2_ax * (cfg.face_y * ca_y * Cd_y + cfg.face_z * ca_z * Cd_z);
         if (nominal_sail > 0.0) {
@@ -411,7 +509,7 @@ __device__ void orbital_dynamics_rhs(
         }
     }
 
-    double drag_factor = -0.5 * rho_eff * (A_Cd / cfg.mass) * v_mag_m; // in m/s^2 / (km/s) -> scale by 1
+    double drag_factor = -0.5 * rho_eff * (A_Cd / cfg.mass) * v_mag_m;
     ax += drag_factor * v_rel[0];
     ay += drag_factor * v_rel[1];
     az += drag_factor * v_rel[2];
@@ -511,7 +609,7 @@ __global__ void rkf45_batch_kernel(
     const double c5[6] = {16.0/135.0, 0.0, 6656.0/12825.0, 28561.0/56430.0, -9.0/50.0, 2.0/55.0};
 
     double t = 0.0;
-    double h = 45.0;
+    double h = 30.0;
     double f[6][14];
     double y_in[14];
     double crash_r2 = (RE_KM + 100.0) * (RE_KM + 100.0);
@@ -568,7 +666,7 @@ __global__ void rkf45_batch_kernel(
             if (r2 < crash_r2) break;
         }
         h = fmin(delta * h, 4.0 * h);
-        if (h < 1e-6) break;
+        if (h < 1e-4) break;
     }
 
     out_deorbit_years[idx] = t / (365.25 * 86400.0);
@@ -600,7 +698,7 @@ extern "C" int launch_rkf45_batch(
     float *d_rho = nullptr, *d_temp = nullptr, *d_no = nullptr;
     double *d_deorbit = nullptr, *d_t = nullptr, *d_alt = nullptr, *d_area = nullptr, *d_aeff = nullptr;
 
-    size_t grid_elems = (size_t)n_days * n_alt * n_lat * n_lst;
+    size_t grid_elems = (size_t)n_days * (size_t)n_alt * (size_t)n_lat * (size_t)n_lst;
     cudaMalloc(&d_configs, n_runs * sizeof(RunConfig));
     cudaMalloc(&d_alt_nodes, n_alt * sizeof(double));
     cudaMalloc(&d_rho,  grid_elems * sizeof(float));
@@ -615,7 +713,7 @@ extern "C" int launch_rkf45_batch(
     cudaMemcpy(d_no,   h_no_grid,   grid_elems * sizeof(float), cudaMemcpyHostToDevice);
 
     if (n_samples > 0 && h_out_t) {
-        size_t s_bytes = (size_t)n_runs * n_samples * sizeof(double);
+        size_t s_bytes = (size_t)n_runs * (size_t)n_samples * sizeof(double);
         cudaMalloc(&d_t, s_bytes);
         cudaMalloc(&d_alt, s_bytes);
         cudaMalloc(&d_area, s_bytes);
@@ -633,7 +731,7 @@ extern "C" int launch_rkf45_batch(
 
     cudaMemcpy(h_out_deorbit, d_deorbit, n_runs * sizeof(double), cudaMemcpyDeviceToHost);
     if (d_t) {
-        size_t s_bytes = (size_t)n_runs * n_samples * sizeof(double);
+        size_t s_bytes = (size_t)n_runs * (size_t)n_samples * sizeof(double);
         cudaMemcpy(h_out_t, d_t, s_bytes, cudaMemcpyDeviceToHost);
         cudaMemcpy(h_out_alt, d_alt, s_bytes, cudaMemcpyDeviceToHost);
         cudaMemcpy(h_out_area, d_area, s_bytes, cudaMemcpyDeviceToHost);

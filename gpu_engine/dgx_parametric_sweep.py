@@ -32,8 +32,11 @@ BASE_SAIL_AREA     = 4.0               # m^2
 BASE_INCLINATION   = 98.2              # deg (SSO)
 BASE_LAUNCH_DATE   = (2017, 5, 4)      # Epoch
 MAX_DURATION_YEARS = 12.0              # Cutoff window
-BASE_GRAVITY_ORDER = 4                 # Zonal J2-J4
-RKF_TOLERANCE      = 1e-9              # Full high-precision RKF45
+BASE_GRAVITY_ORDER = 10                # Full 10x10 EGM96 spherical harmonics
+RKF_TOLERANCE      = 1e-10             # Supercomputer RKF45 precision
+GRID_DT_DAYS       = 1.0
+GRID_N_LAT         = 37
+GRID_N_LST         = 24
 # =========================================================================
 
 
@@ -56,7 +59,10 @@ def main():
     ]
 
     jd0 = datetime_to_jd(*BASE_LAUNCH_DATE)
-    grid = build_or_load_atmo_grid(repo_root, jd0, MAX_DURATION_YEARS, dt_days=1.0)
+    grid = build_or_load_atmo_grid(
+        repo_root, jd0, MAX_DURATION_YEARS,
+        dt_days=GRID_DT_DAYS, n_lat=GRID_N_LAT, n_lst=GRID_N_LST
+    )
     inc = math.radians(BASE_INCLINATION)
 
     meta = []

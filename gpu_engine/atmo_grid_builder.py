@@ -69,13 +69,19 @@ def _eval_day_slice(args):
     return day_idx, rho_slice, temp_slice, no_slice
 
 
-def build_or_load_atmo_grid(repo_root: str, jd0: float, max_years: float, dt_days: float = 1.0):
+def build_or_load_atmo_grid(
+    repo_root: str, jd0: float, max_years: float,
+    dt_days: float = 1.0, n_lat: int = 37, n_lst: int = 24
+):
     cache_dir = os.path.join(repo_root, "gpu_engine", "cache")
     os.makedirs(cache_dir, exist_ok=True)
-    cache_file = os.path.join(cache_dir, f"atmo_grid_jd{jd0:.1f}_yrs{max_years:.1f}_dt{dt_days:.1f}.npz")
+    cache_file = os.path.join(
+        cache_dir,
+        f"atmo_hd_jd{jd0:.1f}_yrs{max_years:.1f}_dt{dt_days:.2f}_lat{n_lat}_lst{n_lst}.npz"
+    )
 
     if os.path.exists(cache_file):
-        print(f"[DGX CACHE] Loading precomputed 4D NRLMSISE-00 grid from {cache_file} ...")
+        print(f"[DGX CACHE] Loading high-definition 4D NRLMSISE-00 grid from {cache_file} ...")
         z = np.load(cache_file)
         return {
             "n_days": int(z["n_days"]),
@@ -91,17 +97,18 @@ def build_or_load_atmo_grid(repo_root: str, jd0: float, max_years: float, dt_day
         }
 
     db = load_noaa_solar_database(repo_root)
-    jd_min = db["jd"][0]
     n_days = int(math.ceil(max_years * 365.25 / dt_days)) + 2
+    # High-definition 99-node altitude mesh (4 km spacing 80-320 km, 8 km 320-560 km, 10 km 560-800 km, 25 km 800-1000 km)
     alt_nodes = np.concatenate([
-        np.linspace(80.0, 200.0, 17, endpoint=False),
-        np.linspace(200.0, 500.0, 21, endpoint=False),
-        np.linspace(500.0, 1000.0, 21),
+        np.arange(80.0, 320.0, 4.0),
+        np.arange(320.0, 560.0, 8.0),
+        np.arange(560.0, 800.0, 10.0),
+        np.linspace(800.0, 1000.0, 9),
     ])
-    lat_nodes = np.linspace(-90.0, 90.0, 19)
-    lst_nodes = np.linspace(0.0, 24.0, 12, endpoint=False)
+    lat_nodes = np.linspace(-90.0, 90.0, n_lat)
+    lst_nodes = np.linspace(0.0, 24.0, n_lst, endpoint=False)
 
-    n_alt, n_lat, n_lst = len(alt_nodes), len(lat_nodes), len(lst_nodes)
+    n_alt = len(alt_nodes)
     tasks = []
     for d in range(n_days):
         jd_d = jd0 + d * dt_days
