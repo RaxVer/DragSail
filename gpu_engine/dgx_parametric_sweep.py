@@ -37,6 +37,7 @@ BASE_LAUNCH_DATE    = (2017, 5, 4)            # Epoch
 MAX_DURATION_YEARS  = 12.0                    # Cutoff window
 BASE_GRAVITY_ORDER  = 10                      # Full 10x10 EGM96 spherical harmonics
 RKF_TOLERANCE       = 1e-10                   # Supercomputer RKF45 precision
+ATMO_MODEL          = "nrlmsis21"             # "nrlmsis21" (USNRL 2023) or "nrlmsise00"
 GRID_DT_DAYS        = 1.0
 GRID_N_LAT          = 37
 GRID_N_LST          = 24
@@ -63,7 +64,8 @@ def main():
     jd0 = datetime_to_jd(*BASE_LAUNCH_DATE)
     grid = build_or_load_atmo_grid(
         repo_root, jd0, MAX_DURATION_YEARS,
-        dt_days=GRID_DT_DAYS, n_lat=GRID_N_LAT, n_lst=GRID_N_LST
+        dt_days=GRID_DT_DAYS, n_lat=GRID_N_LAT, n_lst=GRID_N_LST,
+        model_name=ATMO_MODEL,
     )
     inc = math.radians(BASE_INCLINATION)
 

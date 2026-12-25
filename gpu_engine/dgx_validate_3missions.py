@@ -61,6 +61,7 @@ MISSIONS = [
     {
         "name": "InflateSail (Surrey/QB50)",
         "sat": "3U", "mass": 3.20, "area": 9.61, "material": "PEN", "r_cp": 1.00,  # Exact 3.1m x 3.1m sail
+        "init_euler_deg": (75.0, 40.0, -30.0), "w0_deg_s": (-3.4, 1.5, 1.2),       # Underwood et al. (2019) passive ejection & -3.4 deg/s spin
         "alt_km": 505.0, "inc_deg": 97.44,
         "deploy_date": (2017, 6, 23), "grid_date": (2017, 5, 4),
         "grid_years": 7.0, "max_years": 1.0,
@@ -110,7 +111,9 @@ def main():
         )
         r0_vec = (r_eq, 0.0, 0.0)
         v0_vec = (0.0, v_mag * math.cos(inc), v_mag * math.sin(inc))
-        q0_vec = compute_initial_attitude_quat(r0_vec, v0_vec, BASE_INIT_EULER_DEG)
+        euler0 = m.get("init_euler_deg", BASE_INIT_EULER_DEG)
+        w0_deg = m.get("w0_deg_s", BASE_W0_DEG_S)
+        q0_vec = compute_initial_attitude_quat(r0_vec, v0_vec, euler0)
 
         configs = (RunConfig * N_RUNS_PER_MISSION)()
         for i in range(N_RUNS_PER_MISSION):
@@ -118,9 +121,9 @@ def main():
             c.r0[0], c.r0[1], c.r0[2] = r0_vec
             c.v0[0], c.v0[1], c.v0[2] = v0_vec
             c.q0[0], c.q0[1], c.q0[2], c.q0[3] = q0_vec[0], q0_vec[1], q0_vec[2], q0_vec[3]
-            c.w0[0] = math.radians(BASE_W0_DEG_S[0])
-            c.w0[1] = math.radians(BASE_W0_DEG_S[1])
-            c.w0[2] = math.radians(BASE_W0_DEG_S[2])
+            c.w0[0] = math.radians(w0_deg[0])
+            c.w0[1] = math.radians(w0_deg[1])
+            c.w0[2] = math.radians(w0_deg[2])
             c.jd0 = deploy_jd0
             c.tf_sec = m["max_years"] * 365.25 * 86400.0
             c.tol = RKF_TOLERANCE
@@ -147,8 +150,13 @@ def main():
             c.c_struct = BASE_C_STRUCT
             c.gravity_order = BASE_GRAVITY_ORDER
 
+        n_samp = 600
         out_deorbit = np.zeros(N_RUNS_PER_MISSION, dtype=np.float64)
-        print(f"\n[VALIDATING] {m['name']} ({m['alt_km']} km, {m['area']} m^2, {m['mass']} kg, I=[{sc['I_xx']:.3f},{sc['I_yy']:.3f}])...")
+        out_t = np.zeros((N_RUNS_PER_MISSION, n_samp), dtype=np.float64)
+        out_alt = np.zeros((N_RUNS_PER_MISSION, n_samp), dtype=np.float64)
+        out_area = np.zeros((N_RUNS_PER_MISSION, n_samp), dtype=np.float64)
+        out_aeff = np.zeros((N_RUNS_PER_MISSION, n_samp), dtype=np.float64)
+        print(f"\n[VALIDATING | {ATMO_MODEL.upper()}] {m['name']} ({m['alt_km']} km, {m['area']} m^2, {m['mass']} kg, I=[{sc['I_xx']:.3f},{sc['I_yy']:.3f}])...")
         t0 = time.time()
         rc = lib.launch_rkf45_batch(
             N_RUNS_PER_MISSION, configs,
@@ -159,8 +167,11 @@ def main():
             grid["temp_grid"].ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
             grid["no_grid"].ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
             grid["rspec_grid"].ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            0, out_deorbit.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            None, None, None, None,
+            n_samp, out_deorbit.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            out_t.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            out_alt.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            out_area.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            out_aeff.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         )
         elapsed = time.time() - t0
         if rc != 0:
@@ -171,13 +182,23 @@ def main():
         spread = float(np.max(out_deorbit) - np.min(out_deorbit))
         err_days = sim_days - m["actual_days"]
         err_pct = 100.0 * err_days / m["actual_days"]
+        act = out_alt[0] > 100.0
+        mean_aeff = float(np.mean(out_aeff[0][act])) if np.any(act) else float(np.mean(out_aeff[0]))
+        final_area = float(out_area[0, -1])
 
-        print(f"  -> Completed in {elapsed:.1f}s | Sim: {sim_days:.2f} days ({sim_yrs:.4f} yr) | Actual: {m['actual_days']:.1f} days | Signed Err: {err_days:+.2f} days ({err_pct:+.2f}%) | Spread: {spread:.2e}")
+        print(
+            f"  -> Completed in {elapsed:.1f}s | Sim: {sim_days:.2f} days ({sim_yrs:.4f} yr) | "
+            f"Actual: {m['actual_days']:.1f} days | Signed Err: {err_days:+.2f} days ({err_pct:+.2f}%) | "
+            f"<A_eff>: {mean_aeff:.3f} m^2 | ATOX End: {final_area:.4f} m^2 | Spread: {spread:.2e}"
+        )
         results.append({
             "Mission": m["name"],
+            "Atmo_Model": ATMO_MODEL.upper(),
             "Altitude_km": m["alt_km"],
             "Mass_kg": m["mass"],
             "Sail_Area_m2": m["area"],
+            "Mean_Aeff_m2": round(mean_aeff, 3),
+            "Final_Area_m2": round(final_area, 4),
             "Actual_Days": m["actual_days"],
             "Sim_Days": round(sim_days, 2),
             "Actual_Years": round(m["actual_days"] / 365.25, 4),

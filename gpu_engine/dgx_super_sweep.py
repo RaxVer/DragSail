@@ -41,6 +41,7 @@ BASE_LAUNCH_DATE    = (2017, 5, 4)
 MAX_DURATION_YEARS  = 7.0
 BASE_GRAVITY_ORDER  = 10
 RKF_TOLERANCE       = 1e-10
+ATMO_MODEL          = "nrlmsis21"
 GRID_DT_DAYS        = 1.0
 GRID_N_LAT          = 37
 GRID_N_LST          = 24
@@ -67,7 +68,8 @@ def main():
     jd0 = datetime_to_jd(*BASE_LAUNCH_DATE)
     grid = build_or_load_atmo_grid(
         repo_root, jd0, MAX_DURATION_YEARS,
-        dt_days=GRID_DT_DAYS, n_lat=GRID_N_LAT, n_lst=GRID_N_LST
+        dt_days=GRID_DT_DAYS, n_lat=GRID_N_LAT, n_lst=GRID_N_LST,
+        model_name=ATMO_MODEL,
     )
     inc = math.radians(BASE_INCLINATION)
 

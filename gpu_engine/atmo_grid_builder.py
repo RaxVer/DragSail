@@ -71,13 +71,30 @@ def _eval_day_slice(args):
             aps=[[ap] * 7],
             version=2.1,
         )
-        # Reorder (n_lon, n_lat, n_alt, 11) -> (n_alt, n_lat, n_lst, 11)
+        # Reorder (n_lon, n_lat, n_alt, n_vars) -> (n_alt, n_lat, n_lst, n_vars)
         out = np.transpose(raw[0], (2, 1, 0, 3))
-        rho_kg_m3 = np.maximum(1e-22, np.nan_to_num(out[..., 0], nan=1e-22))
-        temp_k = np.maximum(100.0, np.nan_to_num(out[..., 10], nan=300.0))
-        nO_m3 = np.maximum(0.0, np.nan_to_num(out[..., 3], nan=0.0))
-        # Sum all 9 gaseous species in m^-3: N2, O2, O, He, H, Ar, N, AnomO, NO (indices 1..9)
-        n_tot_m3 = np.maximum(1.0, np.sum(np.maximum(0.0, np.nan_to_num(out[..., 1:10], nan=0.0)), axis=-1))
+        if hasattr(pymsis, "Variable"):
+            V = pymsis.Variable
+            idx_rho = int(V.MASS_DENSITY)
+            idx_temp = int(V.TEMPERATURE)
+            idx_o = int(V.O)
+            sp_indices = [
+                int(V.N2), int(V.O2), int(V.O), int(V.HE),
+                int(V.H), int(V.AR), int(V.N), int(V.ANOMALOUS_OXYGEN),
+            ]
+            if hasattr(V, "NO") and int(V.NO) < out.shape[-1]:
+                sp_indices.append(int(V.NO))
+        else:
+            idx_rho, idx_temp, idx_o = 0, 10, 3
+            sp_indices = list(range(1, min(10, out.shape[-1])))
+
+        rho_kg_m3 = np.maximum(1e-22, np.nan_to_num(out[..., idx_rho], nan=1e-22))
+        temp_k = np.maximum(100.0, np.nan_to_num(out[..., idx_temp], nan=300.0))
+        nO_m3 = np.maximum(0.0, np.nan_to_num(out[..., idx_o], nan=0.0))
+        n_tot_m3 = np.maximum(
+            1.0,
+            np.sum(np.maximum(0.0, np.nan_to_num(out[..., sp_indices], nan=0.0)), axis=-1),
+        )
     else:
         from nrlmsise00 import msise_flat
         alt_grid, lat_grid, lst_grid = np.meshgrid(alt_nodes, lat_nodes, lst_nodes, indexing="ij")
@@ -151,7 +168,8 @@ def build_or_load_atmo_grid(
     tasks = []
     for d in range(n_days):
         jd_d = jd0 + d * dt_days
-        f107 = float(np.interp(jd_d, db["jd"], db["f107"]))
+        # USNRL MSIS specification: daily F10.7 is evaluated at previous day (jd_d - 1.0)
+        f107 = float(np.interp(jd_d - 1.0, db["jd"], db["f107"]))
         f107a = float(np.interp(jd_d, db["jd"], db["f107a"]))
         ap = float(np.interp(jd_d, db["jd"], db["ap"]))
         tasks.append((d, jd_d, f107a, f107, ap, alt_nodes, lat_nodes, lst_nodes, model_key))

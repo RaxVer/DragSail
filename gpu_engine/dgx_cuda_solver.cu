@@ -183,30 +183,6 @@ __device__ void compute_egm96_accel_eci(
     double sinp = z / r;
     double cosp = rho_xy / r;
 
-    double P[11][11];
-    for (int i = 0; i <= N; ++i)
-        for (int j = 0; j <= N; ++j)
-            P[i][j] = 0.0;
-
-    P[0][0] = 1.0;
-    P[1][0] = 1.7320508075688772 * sinp;
-    P[1][1] = 1.7320508075688772 * cosp;
-    for (int m = 2; m <= N; ++m) {
-        P[m][m] = sqrt((2.0 * m + 1.0) / (2.0 * m)) * cosp * P[m - 1][m - 1];
-    }
-    for (int m = 0; m <= N - 1; ++m) {
-        if (m >= 1) {
-            P[m + 1][m] = sqrt(2.0 * m + 3.0) * sinp * P[m][m];
-        }
-        int n_start = (m + 2 > 2) ? (m + 2) : 2;
-        for (int n = n_start; n <= N; ++n) {
-            double denom = (double)((n - m) * (n + m));
-            double a1 = sqrt(((2.0 * n - 1.0) * (2.0 * n + 1.0)) / denom);
-            double a2 = sqrt(((2.0 * n + 1.0) * (n + m - 1.0) * (n - m - 1.0)) / ((2.0 * n - 3.0) * denom));
-            P[n][m] = a1 * sinp * P[n - 1][m] - a2 * P[n - 2][m];
-        }
-    }
-
     double cm[11], sm[11];
     cm[0] = 1.0; sm[0] = 0.0;
     cm[1] = x / rho_xy; sm[1] = y / rho_xy;
@@ -215,11 +191,31 @@ __device__ void compute_egm96_accel_eci(
         sm[m] = sm[1] * cm[m - 1] + cm[1] * sm[m - 1];
     }
 
+    // Low-register O(N) 3-row normalized associated Legendre recursion (bit-identical to P[11][11])
+    double P_prev2[11], P_prev[11], P_curr[11];
+    for (int j = 0; j <= N; ++j) {
+        P_prev2[j] = 0.0;
+        P_prev[j]  = 0.0;
+        P_curr[j]  = 0.0;
+    }
+    P_prev2[0] = 1.0;
+    P_prev[0]  = 1.7320508075688772 * sinp;
+    P_prev[1]  = 1.7320508075688772 * cosp;
+
     double sum_r = 1.0, sum_phi = 0.0, sum_lam = 0.0;
     double re_over_r = RE_KM / r;
     double re_rn = re_over_r;
 
     for (int n = 2; n <= N; ++n) {
+        for (int m = 0; m <= n - 2; ++m) {
+            double denom = (double)((n - m) * (n + m));
+            double a1 = sqrt(((2.0 * n - 1.0) * (2.0 * n + 1.0)) / denom);
+            double a2 = sqrt(((2.0 * n + 1.0) * (n + m - 1.0) * (n - m - 1.0)) / ((2.0 * n - 3.0) * denom));
+            P_curr[m] = a1 * sinp * P_prev[m] - a2 * P_prev2[m];
+        }
+        P_curr[n - 1] = sqrt(2.0 * n + 1.0) * sinp * P_prev[n - 1];
+        P_curr[n]     = sqrt((2.0 * n + 1.0) / (2.0 * n)) * cosp * P_prev[n - 1];
+
         re_rn *= re_over_r;
         double sr_n = 0.0, sp_n = 0.0, sl_n = 0.0;
         int base_idx = (n * (n + 1)) / 2 - 3;
@@ -227,26 +223,31 @@ __device__ void compute_egm96_accel_eci(
             double Cnm = EGM96_C[base_idx + m];
             double Snm = EGM96_S[base_idx + m];
             double cs = Cnm * cm[m] + Snm * sm[m];
-            sr_n += P[n][m] * cs;
+            sr_n += P_curr[m] * cs;
 
             double dP = 0.0;
             if (m == 0) {
-                dP = sqrt(0.5 * n * (n + 1.0)) * P[n][1];
+                dP = sqrt(0.5 * n * (n + 1.0)) * P_curr[1];
             } else if (m == 1) {
-                dP = -sqrt(0.5 * n * (n + 1.0)) * P[n][0]
-                     + ((2 <= n) ? (0.5 * sqrt((n - 1.0) * (n + 2.0)) * P[n][2]) : 0.0);
+                dP = -sqrt(0.5 * n * (n + 1.0)) * P_curr[0]
+                     + ((2 <= n) ? (0.5 * sqrt((n - 1.0) * (n + 2.0)) * P_curr[2]) : 0.0);
             } else {
-                dP = -0.5 * sqrt((n + m) * (n - m + 1.0)) * P[n][m - 1]
-                     + ((m + 1 <= n) ? (0.5 * sqrt((n - m) * (n + m + 1.0)) * P[n][m + 1]) : 0.0);
+                dP = -0.5 * sqrt((n + m) * (n - m + 1.0)) * P_curr[m - 1]
+                     + ((m + 1 <= n) ? (0.5 * sqrt((n - m) * (n + m + 1.0)) * P_curr[m + 1]) : 0.0);
             }
             sp_n += dP * cs;
             if (m > 0) {
-                sl_n += m * P[n][m] * (-Cnm * sm[m] + Snm * cm[m]);
+                sl_n += m * P_curr[m] * (-Cnm * sm[m] + Snm * cm[m]);
             }
         }
         sum_r   += (n + 1.0) * re_rn * sr_n;
         sum_phi += re_rn * sp_n;
         sum_lam += re_rn * sl_n;
+
+        for (int m = 0; m <= n; ++m) {
+            P_prev2[m] = P_prev[m];
+            P_prev[m]  = P_curr[m];
+        }
     }
 
     double mu_r2 = MU_KM3_S2 / r2;

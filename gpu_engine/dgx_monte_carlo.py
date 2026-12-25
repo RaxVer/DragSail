@@ -34,7 +34,7 @@ BASE_ALTITUDE        = 505.0                 # Initial mean orbital altitude a0 
 BASE_INCLINATION     = 97.44                 # Orbital inclination (deg)
 BASE_SATELLITE       = "3U"                  # Form factor: "1U", "3U", "6U", "12U"
 BASE_MASS            = 3.2                   # Total satellite mass (kg)
-BASE_AREA            = 10.0                  # Deployed drag sail area (m^2)
+BASE_AREA            = 9.61                  # Exact 3.1m x 3.1m deployed drag sail area (m^2)
 BASE_MATERIAL        = "PEN"                 # Material: "Kapton", "Mylar", "CP1", "Teflon", "PEN"
 BASE_FILM_THICK_M    = None                  # Override thickness (m), or None for material default (PEN: 12.0e-6)
 BASE_LAUNCH_DATE     = (2017, 6, 23)         # Deployment epoch (Year, Month, Day) UTC
@@ -52,8 +52,8 @@ BASE_ALPHA_ACC       = 0.93                  # Moe & Moe (2005) thermal energy a
 BASE_M_DIPOLE        = None                  # Residual magnetic dipole (A*m^2), or None = 0.08*(m/3.75)
 BASE_K_EDDY          = 20.0                  # 6061-T6 Al chassis Foucault eddy-current tensor coeff (N*m*s/T^2)
 BASE_C_STRUCT        = 1.0e-7                # Viscoelastic boom/mast structural damping (N*m*s/rad)
-BASE_INIT_EULER_DEG  = (35.0, -25.0, 15.0)   # Deployment attitude offset wrt wind triad (roll, pitch, yaw deg)
-BASE_W0_DEG_S        = (1.2, -0.9, 0.7)      # Post-deployment tip-off body angular rates (wx, wy, wz deg/s)
+BASE_INIT_EULER_DEG  = (75.0, 40.0, -30.0)   # Deployment attitude offset wrt wind triad (roll, pitch, yaw deg)
+BASE_W0_DEG_S        = (-3.4, 1.5, 1.2)      # Post-deployment body angular rates (Underwood et al. 2019: -3.4 deg/s X-spin)
 
 # High-Definition 4-Channel Multi-Species Thermospheric Tensor Dimensions
 ATMO_MODEL           = "nrlmsis21"           # "nrlmsis21" (USNRL 2023, default) or "nrlmsise00" (legacy)
