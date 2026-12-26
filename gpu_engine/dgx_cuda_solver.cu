@@ -754,10 +754,71 @@ __device__ double compute_aeff_and_geod_now(
     );
 }
 
+__device__ void compute_telemetry_sample(
+    double t, const double y[14], const RunConfig& cfg, const AtmoGridMeta& grid,
+    float out16[16], double& alt_geod_out)
+{
+    double jd = cfg.jd0 + t / 86400.0;
+    double gmst = compute_gmst(jd);
+    double rho_raw, T_atm, n_O, R_spec_loc, lat_deg, lon_deg;
+    sample_atmosphere_4d(grid, jd, y, gmst, rho_raw, T_atm, n_O, R_spec_loc, alt_geod_out);
+    compute_wgs84_geodetic(y, gmst, alt_geod_out, lat_deg, lon_deg);
+    double rho = rho_raw * cfg.weather_mult;
+
+    double R_b2e[9];
+    quat_to_dcm(y[6], y[7], y[8], y[9], R_b2e);
+
+    double vre0 = (y[3] + OMEGA_Z * y[1]) * 1000.0;
+    double vre1 = (y[4] - OMEGA_Z * y[0]) * 1000.0;
+    double vre2 = y[5] * 1000.0;
+    double vrb0 = R_b2e[0]*vre0 + R_b2e[3]*vre1 + R_b2e[6]*vre2;
+    double vrb1 = R_b2e[1]*vre0 + R_b2e[4]*vre1 + R_b2e[7]*vre2;
+    double vrb2 = R_b2e[2]*vre0 + R_b2e[5]*vre1 + R_b2e[8]*vre2;
+    double vmag = fmax(1.0, sqrt(vrb0*vrb0 + vrb1*vrb1 + vrb2*vrb2));
+    double uv0 = vrb0 / vmag, uv1 = vrb1 / vmag, uv2 = vrb2 / vmag;
+
+    double P_dyn = 0.5 * rho * vmag * vmag;
+    double warp = (cfg.E_eff > 0.0) ? fmax(0.75, 1.0 - cfg.k_warp * (P_dyn / cfg.E_eff)) : 1.0;
+    double A_planform = fmax(0.0, y[13]) * warp * cfg.crease_factor;
+    double cb = cos(cfg.sail_cant_rad), sb = sin(cfg.sail_cant_rad);
+    double q_intact[4];
+    compute_quad_intact_factors(t, cfg.tear_time_sec, cfg.quad_tear_frac, q_intact);
+    double aeff = 0.25 * A_planform * (
+        (1.0 + cfg.quad_asym) * q_intact[0] * fabs(cb * uv0 + sb * uv1) +
+        (1.0 - cfg.quad_asym) * q_intact[1] * fabs(cb * uv0 - sb * uv1) +
+        (1.0 + 0.5 * cfg.quad_asym) * q_intact[2] * fabs(cb * uv0 + sb * uv2) +
+        (1.0 - 0.5 * cfg.quad_asym) * q_intact[3] * fabs(cb * uv0 - sb * uv2)
+    );
+
+    double aoa_deg = acos(fmax(-1.0, fmin(1.0, uv0))) * RAD2DEG;
+    double tau_aero_est = P_dyn * 2.2 * aeff * cfg.r_cp;
+    double rm = sqrt(y[0]*y[0] + y[1]*y[1] + y[2]*y[2]);
+    double re_r = RE_KM / rm;
+    double tau_mag_est = cfg.m_dipole * IGRF_B0_T * (re_r * re_r * re_r);
+
+    out16[0]  = (float)(t / 86400.0);
+    out16[1]  = (float)alt_geod_out;
+    out16[2]  = (float)lat_deg;
+    out16[3]  = (float)vmag;
+    out16[4]  = (float)rho;
+    out16[5]  = (float)T_atm;
+    out16[6]  = (float)n_O;
+    out16[7]  = (float)R_spec_loc;
+    out16[8]  = (float)y[13];
+    out16[9]  = (float)aeff;
+    out16[10] = (float)(y[10] * RAD2DEG);
+    out16[11] = (float)(y[11] * RAD2DEG);
+    out16[12] = (float)(y[12] * RAD2DEG);
+    out16[13] = (float)aoa_deg;
+    out16[14] = (float)tau_aero_est;
+    out16[15] = (float)tau_mag_est;
+}
+
 __global__ void rkf45_batch_kernel(
     int n_runs, const RunConfig* configs, AtmoGridMeta grid,
     int n_samples, double* out_deorbit_years,
-    double* out_t_years, double* out_alt_km, double* out_area_m2, double* out_aeff_m2)
+    double* out_t_years, double* out_alt_km, double* out_area_m2, double* out_aeff_m2,
+    float* out_telem16)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= n_runs) return;
@@ -792,13 +853,21 @@ __global__ void rkf45_batch_kernel(
 
     double sample_dt = (n_samples > 1) ? (cfg.tf_sec / (double)(n_samples - 1)) : cfg.tf_sec;
     int next_sample = 0;
-    if (out_t_years && n_samples > 0) {
+    if ((out_t_years || out_telem16) && n_samples > 0) {
         double alt0_geod = 0.0;
-        double aeff0 = compute_aeff_and_geod_now(0.0, y, cfg, grid, alt0_geod);
-        out_t_years[idx * n_samples] = 0.0;
-        out_alt_km[idx * n_samples]  = alt0_geod;
-        out_area_m2[idx * n_samples] = y[13];
-        out_aeff_m2[idx * n_samples] = aeff0;
+        if (out_telem16) {
+            float tbuf[16];
+            compute_telemetry_sample(0.0, y, cfg, grid, tbuf, alt0_geod);
+            size_t base = ((size_t)idx * (size_t)n_samples) * 16;
+            for (int c = 0; c < 16; ++c) out_telem16[base + c] = tbuf[c];
+        }
+        if (out_t_years) {
+            double aeff0 = compute_aeff_and_geod_now(0.0, y, cfg, grid, alt0_geod);
+            out_t_years[idx * n_samples] = 0.0;
+            out_alt_km[idx * n_samples]  = alt0_geod;
+            out_area_m2[idx * n_samples] = y[13];
+            out_aeff_m2[idx * n_samples] = aeff0;
+        }
         next_sample = 1;
     }
 
@@ -850,13 +919,21 @@ __global__ void rkf45_batch_kernel(
             double alt_geod_now, lat_now, lon_now;
             compute_wgs84_geodetic(y, gmst_now, alt_geod_now, lat_now, lon_now);
 
-            while (out_t_years && next_sample < n_samples && t >= next_sample * sample_dt) {
+            while ((out_t_years || out_telem16) && next_sample < n_samples && t >= next_sample * sample_dt) {
                 double dummy_alt = 0.0;
-                double aeff_now = compute_aeff_and_geod_now(t, y, cfg, grid, dummy_alt);
-                out_t_years[idx * n_samples + next_sample] = t / (365.25 * 86400.0);
-                out_alt_km[idx * n_samples + next_sample]  = alt_geod_now;
-                out_area_m2[idx * n_samples + next_sample] = y[13];
-                out_aeff_m2[idx * n_samples + next_sample] = aeff_now;
+                if (out_telem16) {
+                    float tbuf[16];
+                    compute_telemetry_sample(t, y, cfg, grid, tbuf, dummy_alt);
+                    size_t base = ((size_t)idx * (size_t)n_samples + (size_t)next_sample) * 16;
+                    for (int c = 0; c < 16; ++c) out_telem16[base + c] = tbuf[c];
+                }
+                if (out_t_years) {
+                    double aeff_now = compute_aeff_and_geod_now(t, y, cfg, grid, dummy_alt);
+                    out_t_years[idx * n_samples + next_sample] = t / (365.25 * 86400.0);
+                    out_alt_km[idx * n_samples + next_sample]  = alt_geod_now;
+                    out_area_m2[idx * n_samples + next_sample] = y[13];
+                    out_aeff_m2[idx * n_samples + next_sample] = aeff_now;
+                }
                 next_sample++;
             }
             if (alt_geod_now <= 100.0) break;
@@ -866,32 +943,51 @@ __global__ void rkf45_batch_kernel(
     }
 
     out_deorbit_years[idx] = t / (365.25 * 86400.0);
-    if (out_t_years) {
-        double final_alt = 0.0;
-        double final_aeff = compute_aeff_and_geod_now(t, y, cfg, grid, final_alt);
-        double final_t = t / (365.25 * 86400.0);
-        while (next_sample < n_samples) {
-            out_t_years[idx * n_samples + next_sample] = final_t;
-            out_alt_km[idx * n_samples + next_sample]  = final_alt;
-            out_area_m2[idx * n_samples + next_sample] = y[13];
-            out_aeff_m2[idx * n_samples + next_sample] = final_aeff;
-            next_sample++;
+    if ((out_t_years || out_telem16) && next_sample < n_samples) {
+        if (out_telem16) {
+            float tbuf[16];
+            double dummy_alt = 0.0;
+            compute_telemetry_sample(t, y, cfg, grid, tbuf, dummy_alt);
+            while (next_sample < n_samples) {
+                size_t base = ((size_t)idx * (size_t)n_samples + (size_t)next_sample) * 16;
+                for (int c = 0; c < 16; ++c) out_telem16[base + c] = tbuf[c];
+                if (out_t_years) {
+                    out_t_years[idx * n_samples + next_sample] = (double)tbuf[0] / 365.25;
+                    out_alt_km[idx * n_samples + next_sample]  = (double)tbuf[1];
+                    out_area_m2[idx * n_samples + next_sample] = (double)tbuf[8];
+                    out_aeff_m2[idx * n_samples + next_sample] = (double)tbuf[9];
+                }
+                next_sample++;
+            }
+        } else if (out_t_years) {
+            double final_alt = 0.0;
+            double final_aeff = compute_aeff_and_geod_now(t, y, cfg, grid, final_alt);
+            double final_t = t / (365.25 * 86400.0);
+            while (next_sample < n_samples) {
+                out_t_years[idx * n_samples + next_sample] = final_t;
+                out_alt_km[idx * n_samples + next_sample]  = final_alt;
+                out_area_m2[idx * n_samples + next_sample] = y[13];
+                out_aeff_m2[idx * n_samples + next_sample] = final_aeff;
+                next_sample++;
+            }
         }
     }
 }
 
-extern "C" int launch_rkf45_batch(
+static int launch_rkf45_internal(
     int n_runs, const RunConfig* h_configs,
     int n_days, int n_alt, int n_lat, int n_lst,
     double grid_jd0, double dt_days,
     const double* h_alt_nodes, const float* h_rho_grid,
     const float* h_temp_grid, const float* h_no_grid, const float* h_rspec_grid,
     int n_samples, double* h_out_deorbit,
-    double* h_out_t, double* h_out_alt, double* h_out_area, double* h_out_aeff)
+    double* h_out_t, double* h_out_alt, double* h_out_area, double* h_out_aeff,
+    float* h_out_telem16)
 {
     RunConfig* d_configs = nullptr;
     double* d_alt_nodes = nullptr;
     float *d_rho = nullptr, *d_temp = nullptr, *d_no = nullptr, *d_rspec = nullptr;
+    float *d_telem16 = nullptr;
     double *d_deorbit = nullptr, *d_t = nullptr, *d_alt = nullptr, *d_area = nullptr, *d_aeff = nullptr;
 
     size_t grid_elems = (size_t)n_days * (size_t)n_alt * (size_t)n_lat * (size_t)n_lst;
@@ -917,6 +1013,10 @@ extern "C" int launch_rkf45_batch(
         cudaMalloc(&d_area, s_bytes);
         cudaMalloc(&d_aeff, s_bytes);
     }
+    if (n_samples > 0 && h_out_telem16) {
+        size_t t_bytes = (size_t)n_runs * (size_t)n_samples * 16 * sizeof(float);
+        cudaMalloc(&d_telem16, t_bytes);
+    }
 
     AtmoGridMeta grid = {
         n_days, n_alt, n_lat, n_lst, grid_jd0, dt_days,
@@ -928,7 +1028,8 @@ extern "C" int launch_rkf45_batch(
     if (cudaGetDeviceProperties(&prop, 0) == cudaSuccess && prop.multiProcessorCount > 0) {
         num_sms = prop.multiProcessorCount;
     }
-    int block = (n_runs <= num_sms * 32) ? 32 : ((n_runs <= num_sms * 64) ? 64 : 128);
+    // 32 threads/block (1 warp) saturates all 60 SMs up to 3,840 runs with zero warp contention
+    int block = (n_runs <= num_sms * 64) ? 32 : ((n_runs <= num_sms * 128) ? 64 : 128);
     int blocks = (n_runs + block - 1) / block;
     int active_sms = (blocks < num_sms) ? blocks : num_sms;
     fprintf(stdout, "[H100 LAUNCH] %d runs | %d blocks x %d threads/block | %d / %d SMs active (%.1f%% SM occupancy)\n",
@@ -937,7 +1038,9 @@ extern "C" int launch_rkf45_batch(
 
     cudaFuncSetCacheConfig(rkf45_batch_kernel, cudaFuncCachePreferL1);
 
-    rkf45_batch_kernel<<<blocks, block>>>(n_runs, d_configs, grid, n_samples, d_deorbit, d_t, d_alt, d_area, d_aeff);
+    rkf45_batch_kernel<<<blocks, block>>>(
+        n_runs, d_configs, grid, n_samples, d_deorbit, d_t, d_alt, d_area, d_aeff, d_telem16
+    );
     cudaError_t err = cudaDeviceSynchronize();
     if (err != cudaSuccess) {
         fprintf(stderr, "[CUDA ERROR] %s\n", cudaGetErrorString(err));
@@ -952,9 +1055,45 @@ extern "C" int launch_rkf45_batch(
         cudaMemcpy(h_out_aeff, d_aeff, s_bytes, cudaMemcpyDeviceToHost);
         cudaFree(d_t); cudaFree(d_alt); cudaFree(d_area); cudaFree(d_aeff);
     }
+    if (d_telem16) {
+        size_t t_bytes = (size_t)n_runs * (size_t)n_samples * 16 * sizeof(float);
+        cudaMemcpy(h_out_telem16, d_telem16, t_bytes, cudaMemcpyDeviceToHost);
+        cudaFree(d_telem16);
+    }
 
     cudaFree(d_configs); cudaFree(d_alt_nodes);
     cudaFree(d_rho); cudaFree(d_temp); cudaFree(d_no); cudaFree(d_rspec);
     cudaFree(d_deorbit);
     return (err == cudaSuccess) ? 0 : (int)err;
+}
+
+extern "C" int launch_rkf45_batch(
+    int n_runs, const RunConfig* h_configs,
+    int n_days, int n_alt, int n_lat, int n_lst,
+    double grid_jd0, double dt_days,
+    const double* h_alt_nodes, const float* h_rho_grid,
+    const float* h_temp_grid, const float* h_no_grid, const float* h_rspec_grid,
+    int n_samples, double* h_out_deorbit,
+    double* h_out_t, double* h_out_alt, double* h_out_area, double* h_out_aeff)
+{
+    return launch_rkf45_internal(
+        n_runs, h_configs, n_days, n_alt, n_lat, n_lst, grid_jd0, dt_days,
+        h_alt_nodes, h_rho_grid, h_temp_grid, h_no_grid, h_rspec_grid,
+        n_samples, h_out_deorbit, h_out_t, h_out_alt, h_out_area, h_out_aeff, nullptr
+    );
+}
+
+extern "C" int launch_rkf45_batch_telemetry(
+    int n_runs, const RunConfig* h_configs,
+    int n_days, int n_alt, int n_lat, int n_lst,
+    double grid_jd0, double dt_days,
+    const double* h_alt_nodes, const float* h_rho_grid,
+    const float* h_temp_grid, const float* h_no_grid, const float* h_rspec_grid,
+    int n_samples, double* h_out_deorbit, float* h_out_telem16)
+{
+    return launch_rkf45_internal(
+        n_runs, h_configs, n_days, n_alt, n_lat, n_lst, grid_jd0, dt_days,
+        h_alt_nodes, h_rho_grid, h_temp_grid, h_no_grid, h_rspec_grid,
+        n_samples, h_out_deorbit, nullptr, nullptr, nullptr, nullptr, h_out_telem16
+    );
 }
