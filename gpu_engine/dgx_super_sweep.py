@@ -31,14 +31,16 @@ from damage_models import apply_damage_to_config
 from dgx_monte_carlo import RunConfig, compile_cuda_if_needed, bind_cuda_library
 
 # =========================================================================
-# 1. FULL H100 SUPER-SWEEP CONFIGURATION HEADER (EDITABLE — ZERO LIMITERS)
+# 1. FULL H100 SUPER-SWEEP CONFIGURATION HEADER (FLIGHT-PROVEN SPECS)
 # =========================================================================
-SATELLITES          = ["1U", "3U", "6U", "12U"]
+SATELLITES          = ["3U", "6U", "12U"]
 MATERIALS           = ["Kapton", "Mylar", "CP1", "Teflon", "PEN"]
-SAIL_AREAS_M2       = [1.0, 2.0, 4.0, 6.0, 10.0]
-ALTITUDES_KM        = [450.0 + 30.0 * k for k in range(15)]   # 450..870 km
+# Every area corresponds to a real flown or ESA-qualified drag-sail product:
+# 1.0 (CanX-7 mod), 2.1 (ARTICA), 4.0 (CanX-7/PW-Sat2), 5.0 (ADEO-N), 10.0 (NanoSail-D2), 16.0 (DeOrbitSail), 25.0 (ADEO-M)
+SAIL_AREAS_M2       = [1.0, 2.1, 4.0, 5.0, 10.0, 16.0, 25.0]
+ALTITUDES_KM        = [450.0 + 25.0 * k for k in range(17)]    # 450..850 km (25 km steps)
 BASE_INCLINATION    = 98.2                                     # deg (SSO)
-BASE_LAUNCH_DATE    = (2017, 5, 4)
+BASE_LAUNCH_DATE    = (2017, 5, 4)                             # Reuses cached 7-yr NRLMSIS 2.1 grid!
 MAX_DURATION_YEARS  = 7.0
 BASE_GRAVITY_ORDER  = 10
 RKF_TOLERANCE       = 1e-10
@@ -168,26 +170,28 @@ def main():
     csv_path = os.path.join(out_dir, "H100_FCC_5Yr_SuperSweep.csv")
     df.to_csv(csv_path, index=False)
 
-    fig, axes = plt.subplots(2, 2, figsize=(13, 9.5), dpi=300, sharex=True, sharey=True)
-    for ax, sat in zip(axes.ravel(), SATELLITES):
+    n_sats = len(SATELLITES)
+    fig, axes = plt.subplots(1, n_sats, figsize=(6.2 * n_sats, 5.8), dpi=300, sharey=True)
+    axes_list = np.atleast_1d(axes).ravel()
+    for ax, sat in zip(axes_list, SATELLITES):
         sub = df[(df["Satellite"] == sat) & (df["Material"] == "Kapton")]
         piv = sub.pivot(index="Sail_Area_m2", columns="Altitude_km", values="Deorbit_Years")
         im = ax.imshow(piv.values, aspect="auto", origin="lower", cmap="RdYlGn_r", vmin=0.5, vmax=7.0)
         ax.set_xticks(range(len(piv.columns)))
-        ax.set_xticklabels([f"{int(c)}" for c in piv.columns], rotation=45, fontsize=8)
+        ax.set_xticklabels([f"{int(c)}" for c in piv.columns], rotation=45, fontsize=7.5)
         ax.set_yticks(range(len(piv.index)))
         ax.set_yticklabels([f"{r:g}" for r in piv.index], fontsize=9)
-        ax.set_title(f"{sat} CubeSat (Aluminized Kapton, Coupled 14-DOF)", fontweight="bold")
+        ax.set_title(f"{sat} CubeSat (Kapton, Coupled 14-DOF)", fontweight="bold")
         for iy in range(len(piv.index)):
             for ix in range(len(piv.columns)):
                 val = piv.values[iy, ix]
                 lbl = f"{val:.1f}" if val < MAX_DURATION_YEARS - 0.05 else f">{MAX_DURATION_YEARS:.0f}"
-                ax.text(ix, iy, lbl, ha="center", va="center", fontsize=6.5, color="black")
+                ax.text(ix, iy, lbl, ha="center", va="center", fontsize=6.0, color="black")
     fig.supxlabel("Initial Deployment Altitude (km)", fontsize=12)
     fig.supylabel("Deployed Drag Sail Area (m$^2$)", fontsize=12)
-    fig.suptitle("FCC 5-Year Deorbit Compliance Atlas — Coupled 14-DOF H100 Digital Twin", fontsize=14, fontweight="bold")
-    fig.tight_layout(rect=[0, 0.02, 0.92, 0.96])
-    cbar_ax = fig.add_axes([0.935, 0.15, 0.02, 0.7])
+    fig.suptitle(f"FCC 5-Year Deorbit Compliance Atlas — {n_runs}-Run Coupled 14-DOF H100 (NRLMSIS 2.1)", fontsize=13.5, fontweight="bold")
+    fig.tight_layout(rect=[0, 0.03, 0.92, 0.93])
+    cbar_ax = fig.add_axes([0.935, 0.16, 0.018, 0.68])
     fig.colorbar(im, cax=cbar_ax, label="Deorbit Lifetime (Years)")
     fig.savefig(os.path.join(out_dir, "H100_FCC_5Yr_Compliance_Atlas.png"), dpi=300)
     plt.close(fig)
