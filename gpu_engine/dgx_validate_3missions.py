@@ -78,8 +78,10 @@ MISSIONS = [
     },
     {
         "name": "PW-Sat2 (Warsaw Univ. Tech)",
-        "sat": "2U", "mass": 2.00, "area": 4.0, "material": "Mylar", "r_cp": 0.12,
+        "sat": "2U", "mass": 2.66, "area": 4.0, "material": "Mylar", "r_cp": 0.12,
         "film_thick_m": 6.0e-6,
+        "tear_time_days": 3.0,                                       # Confirmed Day-3 thermal tearing
+        "quad_tear_frac": (0.70, 0.45, 0.65, 0.50),                  # ~57.5% avg loss (ESA: 28-60% lost, 30-40% intact)
         "alt_km": 571.0, "inc_deg": 97.77,
         "deploy_date": (2018, 12, 29), "grid_date": (2017, 5, 4),   # Reuses cached May 2017 7-yr NRLMSIS 2.1 grid!
         "grid_years": 7.0, "max_years": 4.0,
@@ -157,6 +159,11 @@ def main():
             c.alpha_acc = BASE_ALPHA_ACC
             c.k_eddy = BASE_K_EDDY
             c.c_struct = BASE_C_STRUCT
+            tear_d = m.get("tear_time_days", -1.0)
+            q_tear = m.get("quad_tear_frac", (0.0, 0.0, 0.0, 0.0))
+            c.tear_time_sec = tear_d * 86400.0 if tear_d >= 0.0 else -1.0
+            for q in range(4):
+                c.quad_tear_frac[q] = q_tear[q]
             c.gravity_order = BASE_GRAVITY_ORDER
 
         n_samp = 600

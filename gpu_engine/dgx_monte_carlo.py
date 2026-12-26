@@ -55,6 +55,10 @@ BASE_C_STRUCT        = 1.0e-7                # Viscoelastic boom/mast structural
 BASE_INIT_EULER_DEG  = (75.0, 40.0, -30.0)   # Deployment attitude offset wrt wind triad (roll, pitch, yaw deg)
 BASE_W0_DEG_S        = (-3.4, 1.5, 1.2)      # Post-deployment body angular rates (Underwood et al. 2019: -3.4 deg/s X-spin)
 
+# Structural Foil-Tearing / Asymmetric Quadrant Damage (disabled by default: -1.0)
+BASE_TEAR_TIME_DAYS  = -1.0                  # Mission day when tear occurs (< 0 = intact sail)
+BASE_QUAD_TEAR_FRAC  = (0.0, 0.0, 0.0, 0.0)  # Fraction lost [0..1] on Q0(+Y), Q1(-Y), Q2(+Z), Q3(-Z)
+
 # High-Definition 4-Channel Multi-Species Thermospheric Tensor Dimensions
 ATMO_MODEL           = "nrlmsis21"           # "nrlmsis21" (USNRL 2023, default) or "nrlmsise00" (legacy)
 GRID_DT_DAYS         = 1.0                   # Temporal cadence (days; matches exact 1-day NOAA database)
@@ -107,6 +111,8 @@ class RunConfig(ctypes.Structure):
         ("alpha_acc", ctypes.c_double),
         ("k_eddy", ctypes.c_double),
         ("c_struct", ctypes.c_double),
+        ("tear_time_sec", ctypes.c_double),
+        ("quad_tear_frac", ctypes.c_double * 4),
         ("gravity_order", ctypes.c_int),
     ]
 
@@ -213,6 +219,9 @@ def main():
         c.alpha_acc = BASE_ALPHA_ACC
         c.k_eddy = BASE_K_EDDY
         c.c_struct = BASE_C_STRUCT
+        c.tear_time_sec = BASE_TEAR_TIME_DAYS * 86400.0 if BASE_TEAR_TIME_DAYS >= 0.0 else -1.0
+        for q in range(4):
+            c.quad_tear_frac[q] = BASE_QUAD_TEAR_FRAC[q]
         c.gravity_order = BASE_GRAVITY_ORDER
 
     out_deorbit = np.zeros(N_RUNS, dtype=np.float64)

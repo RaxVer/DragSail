@@ -129,6 +129,8 @@ struct RunConfig {
     double alpha_acc;
     double k_eddy;
     double c_struct;
+    double tear_time_sec;
+    double quad_tear_frac[4];
     int    gravity_order;
 };
 
@@ -525,18 +527,28 @@ __device__ void orbital_dynamics_rhs(
         {cb,  0.0, +sb},
         {cb,  0.0, -sb}
     };
+    double q_intact[4] = {1.0, 1.0, 1.0, 1.0};
+    double q_intact_sum = 4.0;
+    if (cfg.tear_time_sec >= 0.0 && t >= cfg.tear_time_sec) {
+        q_intact_sum = 0.0;
+        for (int q = 0; q < 4; ++q) {
+            q_intact[q] = fmax(0.0, fmin(1.0, 1.0 - cfg.quad_tear_frac[q]));
+            q_intact_sum += q_intact[q];
+        }
+    }
     const double q_area[4] = {
-        0.25 * A_planform * (1.0 + cfg.quad_asym),
-        0.25 * A_planform * (1.0 - cfg.quad_asym),
-        0.25 * A_planform * (1.0 + 0.5 * cfg.quad_asym),
-        0.25 * A_planform * (1.0 - 0.5 * cfg.quad_asym)
+        0.25 * A_planform * (1.0 + cfg.quad_asym) * q_intact[0],
+        0.25 * A_planform * (1.0 - cfg.quad_asym) * q_intact[1],
+        0.25 * A_planform * (1.0 + 0.5 * cfg.quad_asym) * q_intact[2],
+        0.25 * A_planform * (1.0 - 0.5 * cfg.quad_asym) * q_intact[3]
     };
 
     double Fx_b = 0.0, Fy_b = 0.0, Fz_b = 0.0;
     double atox_flux_factor = 0.0;
 
-    if (A_planform > 0.0) {
+    if (A_planform > 0.0 && q_intact_sum > 0.0) {
         for (int q = 0; q < 4; ++q) {
+            if (q_area[q] <= 0.0) continue;
             double qx = q_pos[q][0], qy = q_pos[q][1], qz = q_pos[q][2];
             // Exact local quadrant velocity including rotational rate damping: v_q = v_rel_B + w x r_q
             double vq0 = vrb0 + (wy * qz - wz * qy);
@@ -568,7 +580,7 @@ __device__ void orbital_dynamics_rhs(
             tz += qx * fq1 - qy * fq0;
 
             double sigO = s_O * gam;
-            atox_flux_factor += 0.25 * ((1.0 / (s_O * SQRT_PI)) * exp(-sigO * sigO) + gam * erf(sigO));
+            atox_flux_factor += 0.25 * q_intact[q] * ((1.0 / (s_O * SQRT_PI)) * exp(-sigO * sigO) + gam * erf(sigO));
         }
     }
 
@@ -738,11 +750,17 @@ __device__ double compute_aeff_and_geod_now(
     double c1 = fabs(cb * uv0 - sb * uv1);
     double c2 = fabs(cb * uv0 + sb * uv2);
     double c3 = fabs(cb * uv0 - sb * uv2);
+    double q_intact[4] = {1.0, 1.0, 1.0, 1.0};
+    if (cfg.tear_time_sec >= 0.0 && t >= cfg.tear_time_sec) {
+        for (int q = 0; q < 4; ++q) {
+            q_intact[q] = fmax(0.0, fmin(1.0, 1.0 - cfg.quad_tear_frac[q]));
+        }
+    }
     return 0.25 * A_planform * (
-        (1.0 + cfg.quad_asym) * c0 +
-        (1.0 - cfg.quad_asym) * c1 +
-        (1.0 + 0.5 * cfg.quad_asym) * c2 +
-        (1.0 - 0.5 * cfg.quad_asym) * c3
+        (1.0 + cfg.quad_asym) * q_intact[0] * c0 +
+        (1.0 - cfg.quad_asym) * q_intact[1] * c1 +
+        (1.0 + 0.5 * cfg.quad_asym) * q_intact[2] * c2 +
+        (1.0 - 0.5 * cfg.quad_asym) * q_intact[3] * c3
     );
 }
 

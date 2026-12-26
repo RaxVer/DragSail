@@ -119,6 +119,9 @@ def main():
         c.alpha_acc = BASE_ALPHA_ACC
         c.k_eddy = BASE_K_EDDY
         c.c_struct = BASE_C_STRUCT
+        c.tear_time_sec = -1.0
+        for q in range(4):
+            c.quad_tear_frac[q] = 0.0
         c.gravity_order = BASE_GRAVITY_ORDER
 
     out_deorbit = np.zeros(n_runs, dtype=np.float64)
