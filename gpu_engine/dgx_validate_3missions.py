@@ -56,39 +56,39 @@ BASE_W0_DEG_S       = (1.2, -0.9, 0.7)
 MISSIONS = [
     {
         "name": "CanX-7 (UTIAS-SFL)",
-        "sat": "3U", "mass": 3.75, "area": 4.0, "material": "Kapton", "r_cp": 0.17,
-        "alt_km": 689.0, "inc_deg": 98.20,
+        "sat": "3U", "mass": 3.60, "area": 4.0, "material": "Kapton", "r_cp": 0.17,   # Cotten et al. 2017 (Upilex-S polyimide, 3.60 kg no margin)
+        "alt_km": 689.0, "inc_deg": 98.19,
         "deploy_date": (2017, 5, 4), "grid_date": (2017, 5, 4),
         "grid_years": 7.0, "max_years": 7.0,
         "actual_days": 1813.0,
     },
     {
         "name": "InflateSail (Surrey/QB50)",
-        "sat": "3U", "mass": 3.20, "area": 9.61, "material": "PEN", "r_cp": 1.00,  # Exact 3.1m x 3.1m sail
-        "init_euler_deg": (75.0, 40.0, -30.0), "w0_deg_s": (-3.4, 1.5, 1.2),       # Underwood et al. (2019) passive ejection & -3.4 deg/s spin
-        "alt_km": 505.0, "inc_deg": 97.44,
+        "sat": "3U", "mass": 3.20, "area": 10.0, "material": "PEN", "r_cp": 1.00,    # SmallSat 2019: 3.2 kg, 10 m^2, 1.0 m mast
+        "init_euler_deg": (75.0, 40.0, -30.0), "w0_deg_s": (-3.4, 1.5, 1.2),         # Underwood et al. (2019) passive ejection & -3.4 deg/s spin
+        "alt_km": 506.0, "perigee_km": 494.0, "apogee_km": 518.0, "inc_deg": 97.4408,
         "deploy_date": (2017, 6, 23), "grid_date": (2017, 5, 4),
         "grid_years": 7.0, "max_years": 1.0,
         "actual_days": 72.0,
     },
     {
         "name": "NanoSail-D2 (NASA MSFC/ARC)",
-        "sat": "3U", "mass": 4.20, "area": 10.0, "material": "CP1", "r_cp": 0.17,
+        "sat": "3U", "mass": 4.00, "area": 10.0, "material": "CP1", "r_cp": 0.17,    # 4.00 kg total spacecraft mass, 7.5 um CP-1
         "film_thick_m": 7.5e-6,
-        "alt_km": 650.0, "inc_deg": 72.00,
+        "alt_km": 631.5, "perigee_km": 615.0, "apogee_km": 648.0, "inc_deg": 71.97,
         "deploy_date": (2011, 1, 20), "grid_date": (2011, 1, 20),
         "grid_years": 1.5, "max_years": 1.5,
         "actual_days": 240.0,
     },
     {
         "name": "PW-Sat2 (Warsaw Univ. Tech)",
-        "sat": "2U", "mass": 2.66, "area": 4.0, "material": "Mylar", "r_cp": 0.12,
+        "sat": "2U", "mass": 2.66, "area": 4.0, "material": "Mylar", "r_cp": 0.12,   # CDR PDF: 2.66 kg, 4.0 m^2 Mylar 6 um
         "film_thick_m": 6.0e-6,
-        "damage_profile": "pwsat2_day3_thermal",                     # Modular profile from damage_models.py
-        "alt_km": 571.0, "inc_deg": 97.77,
-        "deploy_date": (2018, 12, 29), "grid_date": (2017, 5, 4),   # Reuses cached May 2017 7-yr NRLMSIS 2.1 grid!
+        "damage_profile": "pwsat2_day3_thermal",
+        "alt_km": 571.0, "perigee_km": 560.0, "apogee_km": 582.0, "inc_deg": 97.77,
+        "deploy_date": (2018, 12, 29), "grid_date": (2017, 5, 4),
         "grid_years": 7.0, "max_years": 4.0,
-        "actual_days": 787.0,                                        # Dec 29, 2018 -> Feb 23, 2021
+        "actual_days": 787.0,
     },
 ]
 # =========================================================================
@@ -122,10 +122,19 @@ def main():
             r_cp_m=r_cp, film_thick_override=m.get("film_thick_m")
         )
         inc = math.radians(m["inc_deg"])
-        r_eq = RE_KM + m["alt_km"]
-        v_mag = math.sqrt(MU_KM3_S2 / r_eq) * (
-            1.0 + 0.75 * J2 * ((RE_KM / r_eq) ** 2) * (1.0 - 0.5 * (math.sin(inc) ** 2))
-        )
+        if "perigee_km" in m and "apogee_km" in m:
+            r_p = RE_KM + m["perigee_km"]
+            r_a = RE_KM + m["apogee_km"]
+            a_sma = 0.5 * (r_p + r_a)
+            r_eq = r_p
+            v_mag = math.sqrt(MU_KM3_S2 * (2.0 / r_p - 1.0 / a_sma)) * (
+                1.0 + 0.75 * J2 * ((RE_KM / a_sma) ** 2) * (1.0 - 0.5 * (math.sin(inc) ** 2))
+            )
+        else:
+            r_eq = RE_KM + m["alt_km"]
+            v_mag = math.sqrt(MU_KM3_S2 / r_eq) * (
+                1.0 + 0.75 * J2 * ((RE_KM / r_eq) ** 2) * (1.0 - 0.5 * (math.sin(inc) ** 2))
+            )
         r0_vec = (r_eq, 0.0, 0.0)
         v0_vec = (0.0, v_mag * math.cos(inc), v_mag * math.sin(inc))
         euler0 = m.get("init_euler_deg", BASE_INIT_EULER_DEG)
