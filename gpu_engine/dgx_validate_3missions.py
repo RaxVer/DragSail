@@ -73,9 +73,9 @@ MISSIONS = [
     },
     {
         "name": "NanoSail-D2 (NASA MSFC/ARC)",
-        "sat": "3U", "mass": 4.00, "area": 10.0, "material": "CP1", "r_cp": 0.17,    # 4.00 kg total spacecraft mass, 7.5 um CP-1
+        "sat": "3U", "mass": 4.00, "area": 10.0, "material": "CP1", "r_cp": 0.17,    # 4.00 kg total mass, 7.5 um CP-1
         "film_thick_m": 7.5e-6,
-        "alt_km": 631.5, "perigee_km": 615.0, "apogee_km": 648.0, "inc_deg": 71.97,
+        "alt_km": 650.0, "inc_deg": 71.97,                                           # ESA eoPortal official 640-650 km circular deployment orbit
         "deploy_date": (2011, 1, 20), "grid_date": (2011, 1, 20),
         "grid_years": 1.5, "max_years": 1.5,
         "actual_days": 240.0,
