@@ -23,6 +23,7 @@ from physics_config import (
     get_spacecraft_params, compute_initial_attitude_quat,
 )
 from atmo_grid_builder import build_or_load_atmo_grid
+from damage_models import apply_damage_to_config
 from dgx_monte_carlo import RunConfig, compile_cuda_if_needed, bind_cuda_library
 
 # =========================================================================
@@ -119,9 +120,7 @@ def main():
         c.alpha_acc = BASE_ALPHA_ACC
         c.k_eddy = BASE_K_EDDY
         c.c_struct = BASE_C_STRUCT
-        c.tear_time_sec = -1.0
-        for q in range(4):
-            c.quad_tear_frac[q] = 0.0
+        apply_damage_to_config(c, "intact")
         c.gravity_order = BASE_GRAVITY_ORDER
 
     out_deorbit = np.zeros(n_runs, dtype=np.float64)

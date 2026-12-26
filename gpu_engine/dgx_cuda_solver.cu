@@ -29,6 +29,7 @@
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdio.h>
+#include "damage_kernel.cuh"
 
 #define RE_KM           6378.1363
 #define WGS84_A_KM      6378.1370
@@ -527,15 +528,8 @@ __device__ void orbital_dynamics_rhs(
         {cb,  0.0, +sb},
         {cb,  0.0, -sb}
     };
-    double q_intact[4] = {1.0, 1.0, 1.0, 1.0};
-    double q_intact_sum = 4.0;
-    if (cfg.tear_time_sec >= 0.0 && t >= cfg.tear_time_sec) {
-        q_intact_sum = 0.0;
-        for (int q = 0; q < 4; ++q) {
-            q_intact[q] = fmax(0.0, fmin(1.0, 1.0 - cfg.quad_tear_frac[q]));
-            q_intact_sum += q_intact[q];
-        }
-    }
+    double q_intact[4];
+    double q_intact_sum = compute_quad_intact_factors(t, cfg.tear_time_sec, cfg.quad_tear_frac, q_intact);
     const double q_area[4] = {
         0.25 * A_planform * (1.0 + cfg.quad_asym) * q_intact[0],
         0.25 * A_planform * (1.0 - cfg.quad_asym) * q_intact[1],
@@ -750,12 +744,8 @@ __device__ double compute_aeff_and_geod_now(
     double c1 = fabs(cb * uv0 - sb * uv1);
     double c2 = fabs(cb * uv0 + sb * uv2);
     double c3 = fabs(cb * uv0 - sb * uv2);
-    double q_intact[4] = {1.0, 1.0, 1.0, 1.0};
-    if (cfg.tear_time_sec >= 0.0 && t >= cfg.tear_time_sec) {
-        for (int q = 0; q < 4; ++q) {
-            q_intact[q] = fmax(0.0, fmin(1.0, 1.0 - cfg.quad_tear_frac[q]));
-        }
-    }
+    double q_intact[4];
+    compute_quad_intact_factors(t, cfg.tear_time_sec, cfg.quad_tear_frac, q_intact);
     return 0.25 * A_planform * (
         (1.0 + cfg.quad_asym) * q_intact[0] * c0 +
         (1.0 - cfg.quad_asym) * q_intact[1] * c1 +

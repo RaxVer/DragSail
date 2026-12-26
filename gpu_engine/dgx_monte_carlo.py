@@ -23,6 +23,7 @@ from physics_config import (
     get_spacecraft_params, compute_initial_attitude_quat,
 )
 from atmo_grid_builder import build_or_load_atmo_grid
+from damage_models import apply_damage_to_config
 
 # =========================================================================
 # 1. BASELINE CONFIGURATION HEADER (100% EDITABLE — ZERO MAGIC THRESHOLDS)
@@ -55,9 +56,10 @@ BASE_C_STRUCT        = 1.0e-7                # Viscoelastic boom/mast structural
 BASE_INIT_EULER_DEG  = (75.0, 40.0, -30.0)   # Deployment attitude offset wrt wind triad (roll, pitch, yaw deg)
 BASE_W0_DEG_S        = (-3.4, 1.5, 1.2)      # Post-deployment body angular rates (Underwood et al. 2019: -3.4 deg/s X-spin)
 
-# Structural Foil-Tearing / Asymmetric Quadrant Damage (disabled by default: -1.0)
-BASE_TEAR_TIME_DAYS  = -1.0                  # Mission day when tear occurs (< 0 = intact sail)
-BASE_QUAD_TEAR_FRAC  = (0.0, 0.0, 0.0, 0.0)  # Fraction lost [0..1] on Q0(+Y), Q1(-Y), Q2(+Z), Q3(-Z)
+# Structural Foil-Tearing / Asymmetric Quadrant Damage (modular: see damage_models.py)
+BASE_DAMAGE_PROFILE  = "intact"              # "intact", "pwsat2_day3_thermal", "single_quad_loss", "symmetric_half_tear"
+BASE_TEAR_TIME_DAYS  = None                  # Optional override (days; None = use profile default, < 0 = intact)
+BASE_QUAD_TEAR_FRAC  = None                  # Optional override (4-tuple Q0..Q3 loss [0..1]; None = use profile)
 
 # High-Definition 4-Channel Multi-Species Thermospheric Tensor Dimensions
 ATMO_MODEL           = "nrlmsis21"           # "nrlmsis21" (USNRL 2023, default) or "nrlmsise00" (legacy)
@@ -119,10 +121,15 @@ class RunConfig(ctypes.Structure):
 
 def compile_cuda_if_needed(gpu_dir: str) -> str:
     cu_path = os.path.join(gpu_dir, "dgx_cuda_solver.cu")
+    cuh_path = os.path.join(gpu_dir, "damage_kernel.cuh")
     so_path = os.path.join(gpu_dir, "libdgx_cuda.so")
-    if not os.path.exists(so_path) or os.path.getmtime(cu_path) > os.path.getmtime(so_path):
+    src_mtime = max(
+        os.path.getmtime(cu_path),
+        os.path.getmtime(cuh_path) if os.path.exists(cuh_path) else 0.0,
+    )
+    if not os.path.exists(so_path) or src_mtime > os.path.getmtime(so_path):
         print("[DGX NVCC] Compiling coupled 14-DOF dgx_cuda_solver.cu for NVIDIA H100 (sm_90)...")
-        cmd = ["nvcc", "-O3", "-arch=sm_90", "-shared", "-Xcompiler", "-fPIC", cu_path, "-o", so_path]
+        cmd = ["nvcc", "-O3", "-arch=sm_90", "-shared", "-Xcompiler", "-fPIC", "-I", gpu_dir, cu_path, "-o", so_path]
         subprocess.run(cmd, check=True)
         print("[DGX NVCC] Compilation successful:", so_path)
     return so_path
@@ -219,9 +226,7 @@ def main():
         c.alpha_acc = BASE_ALPHA_ACC
         c.k_eddy = BASE_K_EDDY
         c.c_struct = BASE_C_STRUCT
-        c.tear_time_sec = BASE_TEAR_TIME_DAYS * 86400.0 if BASE_TEAR_TIME_DAYS >= 0.0 else -1.0
-        for q in range(4):
-            c.quad_tear_frac[q] = BASE_QUAD_TEAR_FRAC[q]
+        apply_damage_to_config(c, BASE_DAMAGE_PROFILE, BASE_TEAR_TIME_DAYS, BASE_QUAD_TEAR_FRAC)
         c.gravity_order = BASE_GRAVITY_ORDER
 
     out_deorbit = np.zeros(N_RUNS, dtype=np.float64)
