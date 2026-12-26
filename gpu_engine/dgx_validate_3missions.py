@@ -18,6 +18,9 @@ import time
 import ctypes
 import numpy as np
 import pandas as pd
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from physics_config import (
@@ -98,8 +101,11 @@ def main():
     lib = bind_cuda_library(so_path)
 
     results = []
+    traj_store = {}
+    out_dir = os.path.join(gpu_dir, "results")
+    os.makedirs(out_dir, exist_ok=True)
     print("=" * 84)
-    print("3-MISSION COUPLED 14-DOF ON-ORBIT VALIDATION SUITE (NVIDIA H100, tol=1e-10)")
+    print("4-MISSION COUPLED 14-DOF ON-ORBIT VALIDATION SUITE (NVIDIA H100, tol=1e-10)")
     print("=" * 84)
 
     for m in MISSIONS:
@@ -167,7 +173,7 @@ def main():
             )
             c.gravity_order = BASE_GRAVITY_ORDER
 
-        n_samp = 600
+        n_samp = 3000
         out_deorbit = np.zeros(N_RUNS_PER_MISSION, dtype=np.float64)
         out_t = np.zeros((N_RUNS_PER_MISSION, n_samp), dtype=np.float64)
         out_alt = np.zeros((N_RUNS_PER_MISSION, n_samp), dtype=np.float64)
@@ -203,6 +209,22 @@ def main():
         mean_aeff = float(np.mean(out_aeff[0][act])) if np.any(act) else float(np.mean(out_aeff[0]))
         final_area = float(out_area[0, -1])
 
+        # Store high-res active trajectory for publication-grade 600 DPI plots
+        short_key = m["name"].split(" (")[0].replace("-", "_").replace(" ", "_")
+        traj_store[short_key] = {
+            "name": m["name"],
+            "t_days": (out_t[0][act] * 365.25).copy(),
+            "alt_km": out_alt[0][act].copy(),
+            "area_m2": out_area[0][act].copy(),
+            "aeff_m2": out_aeff[0][act].copy(),
+            "actual_days": m["actual_days"],
+            "sim_days": sim_days,
+            "err_pct": err_pct,
+            "mean_aeff": mean_aeff,
+            "final_area": final_area,
+            "tear_days": m.get("tear_time_days", 3.0 if m.get("damage_profile") == "pwsat2_day3_thermal" else -1.0),
+        }
+
         print(
             f"  -> Completed in {elapsed:.1f}s | Sim: {sim_days:.2f} days ({sim_yrs:.4f} yr) | "
             f"Actual: {m['actual_days']:.1f} days | Signed Err: {err_days:+.2f} days ({err_pct:+.2f}%) | "
@@ -226,14 +248,75 @@ def main():
         })
 
     df = pd.DataFrame(results)
-    out_dir = os.path.join(gpu_dir, "results")
-    os.makedirs(out_dir, exist_ok=True)
     csv_path = os.path.join(out_dir, "H100_3Mission_Flight_Validation.csv")
     df.to_csv(csv_path, index=False)
+
+    # Save raw high-resolution trajectories (NPZ) for custom paper figures
+    npz_payload = {}
+    for k, d in traj_store.items():
+        npz_payload[f"{k}_t_days"] = d["t_days"]
+        npz_payload[f"{k}_alt_km"] = d["alt_km"]
+        npz_payload[f"{k}_area_m2"] = d["area_m2"]
+        npz_payload[f"{k}_aeff_m2"] = d["aeff_m2"]
+    npz_path = os.path.join(out_dir, "Validation_4Missions_Trajectories.npz")
+    np.savez(npz_path, **npz_payload)
+
+    # Generate three 600 DPI publication-grade 2x2 validation figures
+    items = list(traj_store.values())
+    n_plots = len(items)
+    nrows, ncols = (1, 1) if n_plots == 1 else ((1, 2) if n_plots == 2 else (2, 2))
+    fig_sz = (9, 5.5) if n_plots == 1 else (14, 9.5)
+
+    def _make_grid_plot(field, ylabel, color, suptitle, out_name, show_actual=False, show_mean=False):
+        fig, axes = plt.subplots(nrows, ncols, figsize=fig_sz, dpi=600)
+        axes_flat = np.atleast_1d(axes).ravel()
+        for ax, d in zip(axes_flat, items):
+            ax.plot(d["t_days"], d[field], color=color, linewidth=1.1, alpha=0.92, label="H100 14-DOF (NRLMSIS 2.1)")
+            if d["tear_days"] >= 0.0:
+                ax.axvline(d["tear_days"], color="#e67e22", linestyle=":", linewidth=1.3, label=f"Tear Onset (Day {d['tear_days']:.0f})")
+            if show_actual:
+                ax.axvline(d["actual_days"], color="#111111", linestyle="--", linewidth=1.3, label=f"Actual Flight ({d['actual_days']:.0f} d)")
+                ax.axhline(100.0, color="#7f8c8d", linestyle="-.", linewidth=0.8, alpha=0.6)
+            if show_mean:
+                ax.axhline(d["mean_aeff"], color="#c0392b", linestyle="--", linewidth=1.1, label=f"Mean A_eff = {d['mean_aeff']:.3f} m$^2$")
+            ax.set_title(
+                f"{d['name']}\nSim: {d['sim_days']:.2f} d vs Actual: {d['actual_days']:.1f} d ({d['err_pct']:+.2f}%)",
+                fontsize=10.5, fontweight="bold"
+            )
+            ax.set_xlabel("Time Since Sail Deployment (Days)", fontsize=9.5)
+            ax.set_ylabel(ylabel, fontsize=9.5)
+            ax.grid(True, alpha=0.3)
+            ax.legend(fontsize=8, loc="best")
+        for ax in axes_flat[n_plots:]:
+            ax.axis("off")
+        fig.suptitle(suptitle, fontsize=13.5, fontweight="bold")
+        fig.tight_layout(rect=[0, 0.01, 1, 0.96])
+        path = os.path.join(out_dir, out_name)
+        fig.savefig(path, dpi=600, bbox_inches="tight")
+        plt.close(fig)
+        print(f"Saved: {path}")
+
+    _make_grid_plot(
+        "alt_km", "WGS-84 Geodetic Altitude (km)", "#1f5aa6",
+        "4-Mission Coupled 14-DOF Validation: WGS-84 Altitude Decay (USNRL NRLMSIS 2.1, tol=1e-10)",
+        "Validation_4Missions_Altitude_600dpi.png", show_actual=True
+    )
+    _make_grid_plot(
+        "area_m2", "Un-eroded Membrane Area (m$^2$)", "#c0392b",
+        "4-Mission Coupled 14-DOF Validation: Drag-Sail Health (Kinetic ATOX Erosion)",
+        "Validation_4Missions_SailHealth_ATOX_600dpi.png"
+    )
+    _make_grid_plot(
+        "aeff_m2", "Effective Projected Drag Area A$_{eff}$ (m$^2$)", "#0e8a48",
+        "4-Mission Coupled 14-DOF Validation: Effective Drag Area (6-DOF Quaternion Dynamics)",
+        "Validation_4Missions_EffectiveArea_600dpi.png", show_mean=True
+    )
+
     print("\n" + "=" * 84)
     print(df.to_string(index=False))
     print("=" * 84)
     print(f"Saved: {csv_path}")
+    print(f"Saved: {npz_path}")
 
 
 if __name__ == "__main__":
