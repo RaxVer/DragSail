@@ -29,6 +29,7 @@ M_ATOMIC_O_KG = 15.999 * 1.66053906660e-27
 
 SPACECRAFT_PROFILES = {
     "1U": {"name": "1U CubeSat", "mass": 1.33, "length": 0.1000, "width": 0.1000, "height": 0.1000},
+    "2U": {"name": "2U CubeSat", "mass": 2.00, "length": 0.2270, "width": 0.1000, "height": 0.1000},
     "3U": {"name": "3U CubeSat", "mass": 3.75, "length": 0.3405, "width": 0.1000, "height": 0.1000},
     "6U": {"name": "6U CubeSat", "mass": 12.0, "length": 0.3405, "width": 0.2263, "height": 0.1000},
     "12U": {"name": "12U CubeSat", "mass": 24.0, "length": 0.3405, "width": 0.2263, "height": 0.2263},

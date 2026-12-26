@@ -76,6 +76,15 @@ MISSIONS = [
         "grid_years": 1.5, "max_years": 1.5,
         "actual_days": 240.0,
     },
+    {
+        "name": "PW-Sat2 (Warsaw Univ. Tech)",
+        "sat": "2U", "mass": 2.00, "area": 4.0, "material": "Mylar", "r_cp": 0.12,
+        "film_thick_m": 6.0e-6,
+        "alt_km": 571.0, "inc_deg": 97.77,
+        "deploy_date": (2018, 12, 29), "grid_date": (2017, 5, 4),   # Reuses cached May 2017 7-yr NRLMSIS 2.1 grid!
+        "grid_years": 7.0, "max_years": 4.0,
+        "actual_days": 787.0,                                        # Dec 29, 2018 -> Feb 23, 2021
+    },
 ]
 # =========================================================================
 
